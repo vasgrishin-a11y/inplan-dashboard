@@ -434,6 +434,10 @@ test('матрица: строки в заданном порядке — зак
   const names = ctx.labels();
   assert.equal(ctx.hasRow('Дефицит плана, т'), false, 'строки «Дефицит плана, т» нет');
   assert.equal(ctx.hasRow('Заказов в marking_demand'), false, 'строки «Заказов в marking_demand» нет');
+  assert.equal(ctx.hasRow('Штраф за непоставку'), false, 'строки «Штраф за непоставку» нет');
+  assert.equal(ctx.hasRow('Штраф за опоздание'), false, 'строки «Штраф за опоздание» нет');
+  assert.doesNotMatch(ctx.document.getElementById('main').textContent, /штраф/i,
+    'в блоке «Сравнение версий» (включая резюме) нет показателей штрафов');
 
   /* блок заказов — сразу за «План продаж, т», от общего к частному;
      «100% не покрыто» и «Невязка» идут следом, не отрывая статусы от группы */
@@ -461,4 +465,31 @@ test('матрица: строки в заданном порядке — зак
   ctx.document.querySelector('#vsMat .dt-t[data-sk="n"]').click();
   assert.deepEqual(ctx.labels(), names.slice().sort((a, b) => byName(b, a)),
     'клик по «Показатель» сортирует по убыванию');
+
+  /* режим «Профиль версий» и резюме используют полный непокрытый спрос (gapTotal = 400 т),
+     а не дефицит плана (100 т), и не содержат осей/столбцов со штрафами */
+  let radarArgs = null, barsArgs = null;
+  const origRadar = ctx.window.chRadar, origBars = ctx.window.chBars;
+  ctx.window.chRadar = (...args) => { radarArgs = args; return origRadar(...args); };
+  ctx.window.chBars = (...args) => { barsArgs = args; return origBars(...args); };
+  ctx.document.getElementById('vsVPro').click();
+  await settle(150);
+  const mainPro = ctx.document.getElementById('main');
+  assert.doesNotMatch(mainPro.textContent, /штраф/i, 'в «Профиле версий» нет упоминаний штрафов');
+  assert.match(mainPro.textContent, /Непокрытый спрос, т:/, 'в резюме сравнения указан «Непокрытый спрос, т»');
+  assert.doesNotMatch(mainPro.textContent, /Дефицит:/, 'старого пункта «Дефицит» в резюме нет');
+  for (const cv of mainPro.querySelectorAll('canvas'))
+    assert.doesNotMatch(cv.getAttribute('aria-label') || '', /штраф|дефицит/i,
+      `канвас ${cv.id} не содержит старых подписей штрафов/дефицита`);
+  assert.ok(radarArgs, 'chRadar вызван для #vsProR');
+  const gapAxisIdx = radarArgs[2].findIndex((ax) => ax.t === 'Непокрытый спрос, т');
+  assert.ok(gapAxisIdx >= 0, 'на радаре есть ось «Непокрытый спрос, т»');
+  assert.equal(radarArgs[2].some((ax) => /Дефицит|Штраф/i.test(ax.t)), false,
+    'на радаре нет осей «Дефицит» и «Штрафы»');
+  assert.equal(radarArgs[3][0].raw[gapAxisIdx], 400,
+    'радар версий берёт полный непокрытый спрос (400 т), а не дефицит плана (100 т)');
+  assert.ok(barsArgs, 'chBars вызван для #vsPro');
+  assert.ok(barsArgs[2].includes('Непокрытый спрос, т (инв.)'), 'в столбцах профиля — «Непокрытый спрос, т (инв.)»');
+  assert.equal(barsArgs[2].some((n) => /Дефицит|Штраф/i.test(n)), false,
+    'в столбцах профиля нет «Дефицит (инв.)» и «Штрафы (инв.)»');
 });

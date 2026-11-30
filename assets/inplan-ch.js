@@ -2415,8 +2415,6 @@ const VS_METRICS = [
   ['sl','Покрытие спроса',1,pc,'marking_demand'],
   ['late','Отгружено с опозданием, т',-1,v=>v==null?'—':nf(v),'demand_coverage'],
   ['lm','Упущенная маржа по дефициту плана (база: маржа/т заказа)',-1,bn,'marking_demand'],
-  ['penNonDel','Штраф за непоставку',-1,bn,'demand_cost × demand_coverage'],
-  ['penLate','Штраф за опоздание',-1,bn,'demand_cost × demand_coverage'],
   ['pd','Затраты: производство',-1,bn,'marking_demand'],
   ['mv','Затраты: логистика',-1,bn,'marking_demand'],
   ['pcst','Затраты: закупки',-1,bn,'marking_demand'],
@@ -2527,7 +2525,7 @@ function vsFlat(v){
       :lateCoverageKnown?'demand_coverage':'',
     ordTotal, ordCovered, ordFullUnc, ordPart, ordFull, ordCheck,
     ordDelta, orderTotalSrc, orderStatusSrc, orderCheckSrc,
-    lm: num(t.lm), penNonDel: num(t.penaltyNonDel), penLate: num(t.penaltyLate),
+    lm: num(t.lm),
     pd:(op.production||{}).c||0, mv:(op.movement||{}).c||0,
     pcst:(op.procurement||{}).c||0, st:(op.stock||{}).c||0,
     /* order_operation_volume из marking_demand: агрегат своей версии по operation_type.
@@ -2628,7 +2626,7 @@ CHX.tabVS = function(){
     ${VS_VIEW==='profile'?`
     <div class="card w"><h3>Радар версий</h3>
       <div class="sub">Лучшее значение по каждой оси задаёт длину луча: наружу — сильнее.
-      Дефицит, штрафы и логистика инвертированы (меньше — дальше от центра)</div>
+      Непокрытый спрос и логистика инвертированы (меньше — дальше от центра)</div>
       <canvas id="vsProR"></canvas></div>
     <div class="card w"><h3>Профиль версий</h3>
       <div class="sub">Значения нормированы к лучшей версии по каждой метрике (100% = лучшая)</div>
@@ -2737,7 +2735,7 @@ CHX.tabVS = function(){
     if(VS_VIEW==='profile'){
       const rdef = [['mar','Валовая маржа',1,bn],['sl','Покрытие спроса',1,pc],
         ['mpt','Маржа/т',1,v=>nf(v)+' ₽'],['capUtil','Загрузка мощностей',1,pc],
-        ['unm','Дефицит',-1,v=>nf(v)+' т'],['penNonDel','Штрафы',-1,bn],['mv','Логистика',-1,bn]];
+        ['gapTotal','Непокрытый спрос, т',-1,v=>nf(v)+' т'],['mv','Логистика',-1,bn]];
       const raxes = rdef.map(([k,name,dir,fmt])=>{
         const mx = Math.max(...rows.map(r=>Math.abs(r[k])||0),1e-9);
         const norm = v => { const t = (Math.abs(v[k])||0)/mx; return dir>0 ? t : 1-t };
@@ -2748,8 +2746,8 @@ CHX.tabVS = function(){
           vals:raxes.map(ax=>ax.norm[i]),raw:raxes.map(ax=>ax.vOf(r))})));
       const keys = ['mar','sl','mpt','capUtil'];
       const names = ['Маржа','Покрытие спроса','Маржа/т','Загрузка мощностей'];
-      const inv = ['unm','penNonDel','mv'];
-      const invNames = ['Дефицит (инв.)','Штрафы (инв.)','Логистика (инв.)'];
+      const inv = ['gapTotal','mv'];
+      const invNames = ['Непокрытый спрос, т (инв.)','Логистика (инв.)'];
       const allK = keys.concat(inv), allN = names.concat(invNames);
       const norm = allK.map(k=>{
         const vals = rows.map(r=>Math.abs(r[k])||0);
@@ -2825,7 +2823,7 @@ CHX.tabVS = function(){
   /* ── Вердикт по блокам для N версий ── */
   const blocks = [
     ['Финансы (маржа)','mar',1], ['Спрос (покрытие спроса)','sl',1],
-    ['Дефицит','unm',-1], ['Штрафы','penNonDel',-1],
+    ['Непокрытый спрос, т','gapTotal',-1],
     ['Логистика','mv',-1], ['Производство','pd',-1],
     ['Закупки','pcst',-1], ['Загрузка мощностей','capUtil',1]
   ];
@@ -2845,7 +2843,7 @@ CHX.tabVS = function(){
       rank.map(([nm,n])=>`<b>${esc(nm)}</b> — ${n} ${plural(n,['блок','блока','блоков'])} из ${blocks.length}`).join('; ')+'.',
       rank.length && rank[0][1] > (rank[1]?rank[1][1]:0)
         ? `Версия <span class="h">${esc(rank[0][0])}</span> доминирует. Перед принятием проверьте,
-           не достигнут ли результат за счёт роста штрафов или нереалистичной загрузки мощностей.`
+           не достигнут ли результат за счёт роста непокрытого спроса или нереалистичной загрузки мощностей.`
         : `Явного лидера нет — версии выигрывают в разных блоках. Решение принимать по приоритетному
            блоку: обычно маржа, затем покрытие спроса.`,
       `Если маржа выросла, а покрытие спроса упало — это перераспределение объёма в пользу дорогих позиций;
