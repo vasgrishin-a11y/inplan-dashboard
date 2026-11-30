@@ -5384,11 +5384,19 @@ function tabDQ(){
        источником маржи, а выручка карточек — из цен; сверка источников от этого
        не меняется, но интро не должно утверждать про «карточки считаются» */
     const revCovIntroD=!!(aggTD.revSrc&&/demand_coverage/.test(String(aggTD.revSrc)));
+    const msStaleD=num(aggTD.msStaleRows);
+    const msRunParts=String(aggTD.msRunKey||'').split(':');
+    const msRunLabel=(msRunParts[0]||msRunParts[1])
+      ?[msRunParts[0]?`runid=${esc(msRunParts[0])}`:'',msRunParts[1]?`iter=${esc(msRunParts[1])}`:''].filter(Boolean).join(', ')
+      :'runid/iter не заполнены';
+    const msStaleNote=msStaleD>0
+      ?` Из <code>margin_sales</code> отсечено ${nf(msStaleD)} устаревших строк прошлых прогонов (в расчёт взято ${nf(num(aggTD.msRows))} строк актуального среза: ${msRunLabel}).`
+      :'';
     if(mdRevQ>0||mdMarQ!==0){
       const devR=devOf(msRevQ,mdRevQ),devM=devOf(msMarQ,mdMarQ);
       const okRM=devR<=.005&&devM<=.005;
       add(okRM?'i':'w','Финансы: margin_sales против marking_demand',
-        `${revCovIntroD?'Итог <code>margin_sales</code> (маржа карточек; выручка карточек — из цен спроса)':'Карточки и сравнение версий считаются по <code>margin_sales</code>'}: выручка ${bn(msRevQ)} (против ${bn(mdRevQ)} по заказам <code>marking_demand</code>, расхождение ${pc(devR)}), маржа ${bn(msMarQ)} (против ${bn(mdMarQ)}, расхождение ${pc(devM)}).`,
+        `${revCovIntroD?'Итог <code>margin_sales</code> (маржа карточек; выручка карточек — из цен спроса)':'Карточки и сравнение версий считаются по <code>margin_sales</code>'}: выручка ${bn(msRevQ)} (против ${bn(mdRevQ)} по заказам <code>marking_demand</code>, расхождение ${pc(devR)}), маржа ${bn(msMarQ)} (против ${bn(mdMarQ)}, расхождение ${pc(devM)}).${msStaleNote}`,
         okRM?(revCovIntroD?'Итоговая таблица согласована с суммами по заказам.':'Итоговая таблица согласована с суммами по заказам: карточки, графики и таблицы показывают одни и те же деньги.')
             :'Карточки (margin_sales) и графики/таблицы (marking_demand) показывают разные деньги. Проверить, что обе таблицы выгружены для одного прогона (runid/datasetid/configid) и одной итерации (iteration_number), и не осталось ли в margin_sales строк других версий.');
     }

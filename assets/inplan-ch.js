@@ -237,24 +237,47 @@ function uniqCols(cols){
   return out;
 }
 
-/* Источник с дедупликацией: is_deleted=0 + последняя версия строки.
-   ReplacingMergeTree без FINAL может отдать дубли, поэтому LIMIT 1 BY.
+/* Источник с дедупликацией ReplacingMergeTree без FINAL:
+   сначала выбирается последняя версия каждого ключа по update_date_time DESC
+   (LIMIT 1 BY ...), и СТРОГО ПОСЛЕ этого проверяется WHERE is_deleted = 0.
+   Если проверять is_deleted = 0 до LIMIT 1 BY, свежие записи-надгробия CDC
+   (is_deleted = 1) отбрасываются раньше дедупликации и «воскрешают» удалённые
+   строки прошлых прогонов из старых парт вплоть до фонового merge (~30–40 мин).
    Когда передан список selectCols, во внутреннем подзапросе читаются только
-   нужные столбцы (+ ключи дедупликации и update_date_time), а не SELECT * —
-   в ClickHouse это кратно снижает расход памяти и диска при сортировке LIMIT 1 BY. */
+   нужные столбцы (+ ключи дедупликации, update_date_time и 1-байтовый is_deleted),
+   а для фильтров extraWhere сохраняется индексный/PREWHERE-отсев до сортировки. */
 function src(db, tbl, extraWhere, selectCols){
   const t = TABLES[tbl] || {};
-  const w = ['is_deleted = 0'];
-  if(extraWhere) w.push('('+extraWhere+')');
+  const hasDedup = !!(t.dedupBy && t.dedupBy.length);
   let proj = '*';
+  let outerProj = '*';
   if(Array.isArray(selectCols) && selectCols.length){
-    const full = uniqCols([].concat(t.dedupBy||[], t.dedupBy && t.dedupBy.length ? ['update_date_time'] : [], selectCols));
-    proj = full.map(q).join(', ');
+    const baseCols = uniqCols([].concat(t.dedupBy||[], hasDedup ? ['update_date_time'] : [], selectCols));
+    outerProj = baseCols.map(q).join(', ');
+    proj = (hasDedup ? uniqCols(baseCols.concat(['is_deleted'])) : baseCols).map(q).join(', ');
   }
-  let s = `SELECT ${proj} FROM ${q(db)}.${q(tbl)} WHERE ${w.join(' AND ')}`;
-  if(t.dedupBy && t.dedupBy.length)
-    s += ` ORDER BY update_date_time DESC LIMIT 1 BY ${t.dedupBy.map(q).join(', ')}`;
-  return '('+s+')';
+  if(!hasDedup){
+    const w = ['is_deleted = 0'];
+    if(extraWhere) w.push('('+extraWhere+')');
+    return `(SELECT ${outerProj} FROM ${q(db)}.${q(tbl)} WHERE ${w.join(' AND ')})`;
+  }
+  let innerWhere = '';
+  if(extraWhere){
+    /* Если фильтр идёт по ключу дедупликации (order_id = ... / order_id IN ...),
+       его безопасно применять прямо до LIMIT 1 BY (первичный индекс). Для прочих
+       полей (например periodtype = 4) пропускаем строки с is_deleted != 0, чтобы
+       CDC-надгробия с пустыми неключевыми полями (REPLICA IDENTITY DEFAULT) не
+       отсекались до LIMIT 1 BY, но живые строки других периодов отсеивались сразу. */
+    const onlyDedupCols = /^`order_id`\s*(?:=|IN\b)/i.test(extraWhere.trim());
+    innerWhere = onlyDedupCols
+      ? ` WHERE (${extraWhere})`
+      : ` WHERE ((${extraWhere}) OR is_deleted != 0)`;
+  }
+  const outerWhere = ['is_deleted = 0'];
+  if(extraWhere) outerWhere.push('('+extraWhere+')');
+  const inner = `SELECT ${proj} FROM ${q(db)}.${q(tbl)}${innerWhere}` +
+    ` ORDER BY update_date_time DESC LIMIT 1 BY ${t.dedupBy.map(q).join(', ')}`;
+  return `(SELECT ${outerProj} FROM (${inner}) WHERE ${outerWhere.join(' AND ')})`;
 }
 
 /* Кэшированный набор столбцов marking_demand для конкретной базы:
@@ -446,8 +469,8 @@ CHX.granOptionsFor = async function(db, opts){
   if(!(opts && opts.fresh) && CHX.state.granByDb[db]) return CHX.state.granByDb[db];
   try{
     const g = await chQuery(
-      `SELECT periodtype AS t, count() AS n FROM ${q(db)}.${q('demand_coverage')}
-       WHERE is_deleted = 0 GROUP BY t ORDER BY n DESC`);
+      `SELECT periodtype AS t, count() AS n FROM ${src(db,'demand_coverage',null,['periodtype'])}
+       GROUP BY t ORDER BY n DESC`);
     const list = g.map(r=>({t:num(r.t), n:num(r.n)})).filter(x=>x.t);
     if(!list.length) return null;
     CHX.state.granByDb[db] = list;
@@ -708,14 +731,58 @@ async function loadVersionAgg(db, gran){
     FROM ${ordSub}`);
 
   const msTask = (async ()=>{
-    const S_MS = src(db,'margin_sales', null, ['revenue','total_margin','cost_of_demand']);
-    return chQuery(`SELECT
-        sum(toFloat64(${q('revenue')}))      AS msRev,
-        sum(toFloat64(${q('total_margin')})) AS msMar,
-        sum(toFloat64(abs(${q('cost_of_demand')}))) AS msCost,
-        count() AS msRows
-      FROM ${S_MS}`);
-  })().then(rows=>({ok:true, rows}), err=>({ok:false, err}));
+    const tsExpr = `ifNull(toFloat64(toDateTime64(${q('update_date_time')}, 6)), 0)`;
+    try{
+      /* Защита от наложения разных прогонов в margin_sales без временных эвристик
+         (прод-кейс Data_public_4939: свежий прогон runid=39, iter=1 с новыми
+         sys_id соседствовал с ещё не слитыми строками прежнего прогона с пустым
+         runid — сумма маржи двух прогонов давала 871,65 млрд вместо 488,75 млрд).
+         Берём точный идентификатор (runid, iteration_number) самой свежей записи.
+         Приведение Nullable-чисел к строке — строго ifNull(toString(col), ''),
+         чтобы не ловить Code 386 (No supertype) и не применять *OrZero/*OrNull. */
+      const S_MS = src(db,'margin_sales', null, [
+        'revenue','total_margin','cost_of_demand','runid','iteration_number'
+      ]);
+      const rows = await chQuery(`SELECT
+          sum(toFloat64(${q('revenue')}))             AS msRev,
+          sum(toFloat64(${q('total_margin')}))        AS msMar,
+          sum(toFloat64(abs(${q('cost_of_demand')}))) AS msCost,
+          count()                                     AS msRows,
+          any(_total_rows)                            AS msTotalRows,
+          any(_best_rk)                               AS msRunKey
+        FROM (
+          SELECT ${q('revenue')}, ${q('total_margin')}, ${q('cost_of_demand')}, _rk,
+                 count() OVER () AS _total_rows,
+                 first_value(_rk) OVER (
+                   ORDER BY _ts DESC, length(_rs) DESC, _rs DESC, length(_is) DESC, _is DESC
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                 ) AS _best_rk
+          FROM (
+            SELECT ${q('revenue')}, ${q('total_margin')}, ${q('cost_of_demand')},
+                   ${tsExpr} AS _ts,
+                   ifNull(toString(${q('runid')}), '')            AS _rs,
+                   ifNull(toString(${q('iteration_number')}), '') AS _is,
+                   concat(ifNull(toString(${q('runid')}), ''), ':', ifNull(toString(${q('iteration_number')}), '')) AS _rk
+            FROM ${S_MS}
+          )
+        )
+        WHERE _rk = _best_rk`);
+      return {ok:true, rows};
+    }catch(err){
+      /* Фолбэк для старых схем без колонок runid / iteration_number:
+         штатная дедупликация src() (LIMIT 1 BY sys_id → WHERE is_deleted = 0). */
+      if(!/runid|iteration_number|Missing columns|UNKNOWN_IDENTIFIER|Code:\s*47\b/i.test(String(err&&err.message||'')))
+        return {ok:false, err};
+      const S_MS = src(db,'margin_sales', null, ['revenue','total_margin','cost_of_demand']);
+      const rows = await chQuery(`SELECT
+          sum(toFloat64(${q('revenue')}))      AS msRev,
+          sum(toFloat64(${q('total_margin')})) AS msMar,
+          sum(toFloat64(abs(${q('cost_of_demand')}))) AS msCost,
+          count() AS msRows
+        FROM ${S_MS}`);
+      return {ok:true, rows};
+    }
+  })().catch(err=>({ok:false, err}));
 
   const opsTask = chQuery(`SELECT ${q('operation_type')} AS t,
       sum(toFloat64(abs(${q('cost_rate_of_operation')})) * toFloat64(${q('order_operation_volume')})) AS c,
@@ -906,6 +973,7 @@ async function loadVersionAgg(db, gran){
   if(msRes.ok){
     const m0 = msRes.rows[0]||{};
     const msRev = num(m0.msRev), msMar = num(m0.msMar), msRows = num(m0.msRows);
+    const msTotalRows = num(m0.msTotalRows);
     if(msRows>0 && (msRev!==0 || msMar!==0)){
       out.totals.revMd = num(out.totals.rev);   // прежние итоги marking_demand —
       out.totals.marMd = num(out.totals.mar);   // для сверки в «Данных и качестве»
@@ -913,6 +981,10 @@ async function loadVersionAgg(db, gran){
       out.totals.mar = msMar;
       out.totals.msCost = num(m0.msCost);       // Σ |cost_of_demand| — внутреннее тождество DQ
       out.totals.msRows = msRows;
+      if(msTotalRows > msRows){
+        out.totals.msStaleRows = msTotalRows - msRows;
+        out.totals.msRunKey = String(m0.msRunKey||'');
+      }
       out.totals.finSrc = 'margin_sales';
       CHX.loaded.margin_sales = true;
     }
