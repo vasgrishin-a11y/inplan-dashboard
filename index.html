@@ -5110,7 +5110,7 @@ function tabVS(){
   /* ── Оси радара: «больше — лучше» (dir=1) и «меньше — лучше» (dir=-1).
      Лучшее из двух значений задаёт длину луча, поэтому профиль читается как
      «у какой версии какая сторона сильнее». ── */
-  const slOf=v=>(v.dem?v.sal/v.dem:0), mptOf=v=>(v.sal?v.mar/v.sal:0);
+  const slOf=v=>(v.dem?v.sal/v.dem:0), mptOf=v=>(v.sal?v.mar/v.sal:0), gapOf=v=>(v&&v.gap!=null?num(v.gap):num(v.unm));
   const axes=[
     {t:'Валовая маржа',dir:1,f:bn,vOf:v=>v.mar},
     {t:'Service Level',dir:1,f:pc,vOf:slOf},
@@ -5119,7 +5119,7 @@ function tabVS(){
     {t:'Производство',dir:-1,f:bn,vOf:v=>v.pd},
     {t:'Закупки',dir:-1,f:bn,vOf:v=>v.pc},
     {t:'Хранение',dir:-1,f:bn,vOf:v=>v.st},
-    {t:'Дефицит, т',dir:-1,f:nf,vOf:v=>v.unm}
+    {t:'Непокрытый спрос, т',dir:-1,f:v=>nf(v)+' т',vOf:gapOf}
   ].map(ax=>{
     const a0=Math.abs(ax.vOf(A)),b0=Math.abs(ax.vOf(B)),mx=Math.max(a0,b0)||1;
     const norm=v=>{const t=Math.abs(ax.vOf(v))/mx;return ax.dir>0?t:1-t};
@@ -5147,7 +5147,7 @@ function tabVS(){
     ['Финансы (маржа)',A.mar,B.mar,1,bn,'маржа выше'],
     ['Service Level',slOf(A),slOf(B),1,pc,'обслуживание выше'],
     ['Маржа на тонну',mptOf(A),mptOf(B),1,v=>nf(v)+' ₽',1,'удельная маржа выше'],
-    ['Дефицит',A.unm,B.unm,-1,v=>nf(v)+' т','дефицит меньше'],
+    ['Непокрытый спрос',gapOf(A),gapOf(B),-1,v=>nf(v)+' т','непокрытый спрос меньше'],
     ['Логистика',A.mv,B.mv,-1,bn,'затраты ниже'],
     ['Производство',A.pd,B.pd,-1,bn,'затраты ниже'],
     ['Закупки',A.pc,B.pc,-1,bn,'затраты ниже'],
@@ -5197,7 +5197,7 @@ function tabVS(){
        ['Макс. невязка заказов',orderCheckMax==null?'—':nf(orderCheckMax),`проверено ${orderCheckN} из 2 версий · ожидается 0`,orderCheckMax==null||orderCheckN<2?'mid':orderCheckMax===0?'pos':'neg']])}
   <div class="grid">
     <div class="card"><h3>Профиль версий: радар</h3>
-      <div class="sub">Лучшее из двух значений задаёт длину луча: наружу — сильнее. Затраты и дефицит инвертированы (меньше — дальше от центра)</div>
+      <div class="sub">Лучшее из двух значений задаёт длину луча: наружу — сильнее. Затраты и непокрытый спрос инвертированы (меньше — дальше от центра)</div>
       ${lg('#v4',[[CH.d1,'Версия A'],[CH.d4,'Версия B']])}<canvas id="v4"></canvas></div>
     <div class="card"><h3>Мост изменений: от маржи A к марже B</h3>
       <div class="sub">Из чего сложилась разница: выручка против блоков затрат. Столбцы — вклад в изменение маржи</div>

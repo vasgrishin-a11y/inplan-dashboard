@@ -150,7 +150,12 @@ test('сравнение демо-версий: все графики и таб�
     assert.ok(doc.getElementById(id), `график #${id} отрисован`);
   }
   assert.ok(doc.getElementById('vsHeatMode'), 'у теплокарты есть переключатель A / B / B − A');
-  assert.ok(doc.querySelectorAll('#main .vboard .vb').length >= 6, 'вердикт-борд заполнен блоками плана');
+  const vbTitles = [...doc.querySelectorAll('#main .vboard .vb .vb-t')].map((el) => clean(el.textContent));
+  assert.ok(vbTitles.length >= 6, 'вердикт-борд заполнен блоками плана');
+  assert.ok(vbTitles.includes('Непокрытый спрос'), 'в вердикт-борде — «Непокрытый спрос» вместо «Дефицита»');
+  assert.ok(!vbTitles.includes('Дефицит'), 'старый блок «Дефицит» заменён');
+  assert.match(doc.getElementById('v4').getAttribute('aria-label') || '', /непокрытый спрос/i,
+    'подпись радара профилей указывает на непокрытый спрос');
 
   const rows = [...doc.querySelectorAll('#v3 tbody tr')]
     .map((tr) => [...tr.querySelectorAll('td')].map((td) => clean(td.textContent)));
