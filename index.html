@@ -1874,12 +1874,14 @@ function syncThemeTokens(){
     grid:'#1d2e5c',axis:'#a1a9b7',lab:'#cfd7e8',txt:'#ffffff',sub:'#a1a9b7',
     surf:'#0f1f49',pane:'#182754',line:'#273b70',dim:'#213264',dimTxt:'#637089',
     brand:'#4769ff',brandBg:'rgba(71,105,255,.24)',brandBd:'#394f87',accent:'#4769ff',
+    ctrl:'#79a8cf',
     ok:'#22d394',warn:'#ff9b21',err:'#ff4757',
     d1:'#6380ff',d2:'#e16ba8',d3:'#5ee2ff',d4:'#f09135',d5:'#ad97fd',d6:'#6f74ff'
   }:{
     grid:'#e7ecf5',axis:'#637089',lab:'#31405e',txt:'#04143a',sub:'#637089',
     surf:'#ffffff',pane:'#f4f6fa',line:'#d9e1ef',dim:'#e9eef6',dimTxt:'#c6cedc',
     brand:'#4769ff',brandBg:'#e6ecff',brandBd:'#b8c7ff',accent:'#4769ff',
+    ctrl:'#637089',
     ok:'#0d9f6e',warn:'#ff8c00',err:'#ff0017',
     d1:'#1451ff',d2:'#a5246c',d3:'#00576a',d4:'#f09135',d5:'#4528c3',d6:'#1b1b63'
   };
@@ -1893,10 +1895,17 @@ function onFill(hex){
   const r=parseInt(h.slice(1,3),16),g=parseInt(h.slice(3,5),16),b=parseInt(h.slice(4,6),16);
   return (0.299*r+0.587*g+0.114*b)>138?'#04143a':'#ffffff';
 }
-/* rgba из hex */
-function rgba(hex,a){const h=hex.replace('#','');
+/* rgba из hex (устойчиво к пустым значениям и готовым rgb/rgba-токенам) */
+function rgba(hex,a){
+  if(!hex||typeof hex!=='string')return `rgba(99,112,137,${a})`;
+  const m=hex.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if(m)return `rgba(${m[1]},${m[2]},${m[3]},${a})`;
+  const h0=hex.replace('#','');
+  const h=h0.length===3?h0.replace(/(.)(.)(.)/,'$1$1$2$2$3$3'):h0;
   const r=parseInt(h.slice(0,2),16),g=parseInt(h.slice(2,4),16),b=parseInt(h.slice(4,6),16);
-  return `rgba(${r},${g},${b},${a})`}
+  if(isNaN(r)||isNaN(g)||isNaN(b))return `rgba(99,112,137,${a})`;
+  return `rgba(${r},${g},${b},${a})`;
+}
 
 /* ═══════════════ 3.1. УНИВЕРСАЛЬНАЯ ТАБЛИЦА ═══════════════ */
 const TBL={};
@@ -2480,16 +2489,23 @@ function flowChainOf(legsList,startNode){
   const nodes=new Set(),legsIn=new Set();
   if(!startNode)return {nodes,legs:legsIn};
   nodes.add(startNode);
+  const adjDown=new Map(),adjUp=new Map();
+  for(let i=0;i<legsList.length;i++){
+    const l=legsList[i];
+    let d=adjDown.get(l.fr);if(!d){d=[];adjDown.set(l.fr,d)}d.push(l);
+    let u=adjUp.get(l.to);if(!u){u=[];adjUp.set(l.to,u)}u.push(l);
+  }
   const walk=dir=>{
+    const adj=dir==='down'?adjDown:adjUp;
     const q=[startNode],seen=new Set([startNode]);
-    while(q.length){
-      const cur=q.shift();
-      legsList.forEach(l=>{
-        const from=dir==='down'?l.fr:l.to, to=dir==='down'?l.to:l.fr;
-        if(from!==cur)return;
+    for(let qi=0;qi<q.length;qi++){
+      const list=adj.get(q[qi]);
+      if(!list)continue;
+      for(let i=0;i<list.length;i++){
+        const l=list[i],to=dir==='down'?l.to:l.fr;
         legsIn.add(l);nodes.add(to);
         if(!seen.has(to)){seen.add(to);q.push(to)}
-      });
+      }
     }
   };
   walk('down');walk('up');
@@ -2770,7 +2786,7 @@ function yAxis(x,w,h,p,max,fmt,n=5){x.strokeStyle=CH.grid;x.lineWidth=1;x.fillSt
 function fitX(x,labs,w,p,force){
   x.font='11px '+FNT;
   const bw=(w-p.l-p.r)/Math.max(labs.length,1);
-  const maxW=Math.max(0,...labs.map(l=>x.measureText(String(l)).width));
+  const maxW=Math.max(0,maxOf(labs,l=>x.measureText(String(l)).width));
   if(!force&&maxW<=bw-8)return {rot:0,b:32};
   return {rot:1,b:Math.min(100,Math.round(Math.min(maxW,120)*0.72+18))};
 }
@@ -2784,7 +2800,7 @@ function xAxis(x,w,h,p,labs,rot){
     labs.forEach((l,i)=>{if(i%step)return;let s=String(l);if(s.length>maxLen)s=s.slice(0,maxLen-1)+'…';
       x.save();x.translate(p.l+bw*(i+.5),h-p.b+9);x.rotate(-Math.PI/4);x.fillText(s,0,0);x.restore()});
   }else{
-    const maxW=Math.max(0,...labs.map(l=>x.measureText(String(l)).width));
+    const maxW=Math.max(0,maxOf(labs,l=>x.measureText(String(l)).width));
     const step=Math.max(1,Math.ceil((maxW+10)/bw));
     x.textAlign='center';x.textBaseline='top';
     labs.forEach((l,i)=>{if(i%step)return;x.fillText(String(l),p.l+bw*(i+.5),h-p.b+7)});
@@ -2803,9 +2819,9 @@ function chBars(id,h,labs,ser,fmt,tips,cb,rot,showLab){
   const g=cv(id,h);if(!g)return;const{c,x,w}=g;
   const hs=hiddenOf(id),vis=ser.filter((s,i)=>!hs.has(i));
   const p={l:64,r:16,t:showLab?26:14,b:32};const fx=fitX(x,labs,w,p,rot);p.b=fx.b;
-  const ph=h-p.t-p.b,max=Math.max(...vis.flatMap(s=>s.v),1)*1.14;
+  const ph=h-p.t-p.b,max=Math.max(maxOf(vis,s=>maxOf(s.v,v=>v)),1)*1.14;
   yAxis(x,w,h,p,max,fmt);xAxis(x,w,h,p,labs,fx.rot);
-  const bw=(w-p.l-p.r)/labs.length,iw=Math.max(bw*.72/ser.length,3);
+  const bw=(w-p.l-p.r)/Math.max(labs.length,1),iw=Math.max(bw*.72/Math.max(ser.length,1),3);
   const lab=showLab&&labs.length<=12&&vis.length<=2;
   labs.forEach((l,i)=>{ser.forEach((s,si)=>{const hid=hs.has(si);
       const hh=Math.min(ph,ph*s.v[i]/max),bx=p.l+bw*i+bw*.14+iw*si;
@@ -2821,7 +2837,7 @@ function chStackLine(id,h,labs,st,ln,fmtL,tips,cb,rot){
   const hs=hiddenOf(id),lnHid=hs.has(st.length);
   const p={l:64,r:lnHid?18:52,t:26,b:32};const fx=fitX(x,labs,w,p,rot);p.b=fx.b;
   const ph=h-p.t-p.b;
-  const tot=labs.map((_,i)=>S(st.filter((s,si)=>!hs.has(si)),s=>s.v[i])),max=Math.max(...tot,1)*1.2;
+  const tot=labs.map((_,i)=>S(st.filter((s,si)=>!hs.has(si)),s=>s.v[i])),max=Math.max(maxOf(tot,v=>v),1)*1.2;
   yAxis(x,w,h,p,max,fmtL);xAxis(x,w,h,p,labs,fx.rot);
   const bw=(w-p.l-p.r)/labs.length,iw=Math.min(bw*.55,90);
   const tops=[],topCol=[];
@@ -2858,7 +2874,7 @@ function chLine(id,h,labs,ser,fmt,tips,cb){
   const g=cv(id,h);if(!g)return;const{c,x,w}=g;
   const hs=hiddenOf(id),vis=ser.filter((s,i)=>!hs.has(i));
   const p={l:68,r:18,t:26,b:32};const fx=fitX(x,labs,w,p,0);p.b=fx.b;
-  const ph=h-p.t-p.b,max=Math.max(...vis.flatMap(s=>s.v),1)*1.2;
+  const ph=h-p.t-p.b,max=Math.max(maxOf(vis,s=>maxOf(s.v,v=>v)),1)*1.2;
   yAxis(x,w,h,p,max,fmt);xAxis(x,w,h,p,labs,fx.rot);
   const sx=i=>p.l+(w-p.l-p.r)*(labs.length>1?i/(labs.length-1):.5),sy=v=>h-p.b-ph*Math.min(v,max)/max;
   x.save();x.beginPath();x.rect(p.l-2,p.t-2,w-p.l-p.r+4,ph+4);x.clip();
@@ -2878,7 +2894,7 @@ function chLine(id,h,labs,ser,fmt,tips,cb){
   bind(c)}
 
 function chH(id,h,items,fmt,cb){const g=cv(id,h);if(!g)return;const{c,x,w}=g;
-  const p={l:140,r:92,t:8,b:8},max=Math.max(...items.map(i=>i.v),1),row=(h-p.t-p.b)/Math.max(items.length,1);
+  const p={l:140,r:92,t:8,b:8},max=Math.max(maxOf(items,i=>i.v),1),row=(h-p.t-p.b)/Math.max(items.length,1);
   items.forEach((it,i)=>{const y=p.t+i*row,bh=Math.min(row-6,24),bw=(w-p.l-p.r)*it.v/max;
     x.fillStyle=it.c||PAL[i%PAL.length];x.fillRect(p.l,y+(row-bh)/2,Math.max(bw,1),bh);
     x.fillStyle=CH.lab;x.font='11.5px '+FNT;x.textAlign='right';x.textBaseline='middle';
@@ -2935,7 +2951,7 @@ function chBubble(id,h,pts,cb){const g=cv(id,h);if(!g)return;const{c,x,w}=g;
 
 function chPareto(id,h,items,fmt,cb){const g=cv(id,h);if(!g)return;const{c,x,w}=g;
   const p={l:64,r:50,t:18,b:32},tot=S(items,i=>i.v)||1;let cm=0;const cums=items.map(i=>(cm+=i.v)/tot);
-  const max=Math.max(...items.map(i=>i.v),1)*1.1;yAxis(x,w,h,p,max,fmt);
+  const max=Math.max(maxOf(items,i=>i.v),1)*1.1;yAxis(x,w,h,p,max,fmt);
   const bw=(w-p.l-p.r)/Math.max(items.length,1);
   items.forEach((it,i)=>{const hh=(h-p.t-p.b)*it.v/max;
     x.fillStyle=cums[i]<=.8?CH.d1:CH.dim;
@@ -2956,11 +2972,11 @@ function chHeat(id,h,rows,cols,mat,fmt,cb,cellFmt,widthOverride=0){
   REDRAW[id]=()=>chHeat(id,h,rows,cols,mat,fmt,cb,cellFmt,widthOverride);
   const g=cv(id,h,widthOverride);if(!g)return;const{c,x,w}=g;
   cellFmt=cellFmt||(v=>nf(v/1e6,0));
-  x.font='11px '+FNT;const rowW=Math.min(150,Math.max(40,...rows.map(r=>x.measureText(String(r)).width))+12);
-  x.font='10px '+FNT;const colW=Math.max(0,...cols.map(cl=>x.measureText(String(cl)).width));
+  x.font='11px '+FNT;const rowW=Math.min(150,Math.max(40,maxOf(rows,r=>x.measureText(String(r)).width))+12);
+  x.font='10px '+FNT;const colW=Math.max(0,maxOf(cols,cl=>x.measureText(String(cl)).width));
   const cwEst=(w-rowW-14)/Math.max(cols.length,1),rotC=colW>cwEst-6;
   const p={l:rowW,r:14,t:rotC?Math.min(72,Math.round(colW*0.72+16)):24,b:12};
-  const cw=(w-p.l-p.r)/Math.max(cols.length,1),rh=(h-p.t-p.b)/Math.max(rows.length,1),max=Math.max(...mat.flat(),1);
+  const cw=(w-p.l-p.r)/Math.max(cols.length,1),rh=(h-p.t-p.b)/Math.max(rows.length,1),max=Math.max(maxOf(mat,row=>maxOf(row,v=>v)),1);
   x.fillStyle=CH.lab;x.font='10px '+FNT;
   cols.forEach((cl,j)=>{const s=String(cl);
     if(rotC){x.save();x.translate(p.l+cw*(j+.5),p.t-6);x.rotate(-Math.PI/4);x.textAlign='left';x.textBaseline='middle';
@@ -3074,24 +3090,39 @@ function chFlow(id,h,legsList,fmt,cb){
   const isInterplantOnly = (LG_FLOW_LAYER==='interplant') || legsList.every(l=>l.fr.startsWith('Plant_')&&l.to.startsWith('Plant_'));
   const activeSelectedNode = F.nd && F.nd.length ? F.nd[0] : null;
 
-  // Множество площадок, отгружающих наружу
-  const finalPlantSet = new Set();
-  legsList.forEach(l=>{
-    if(l.fr.startsWith('Plant_') && (l.to.startsWith('Sale_')||l.to.startsWith('Dispatch_')||l.to.startsWith('Port_'))){
-      finalPlantSet.add(l.fr);
-    }
-  });
-
-  // Карта клиентов для локаций спроса Sale_*
-  const saleCustMap=new Map();
+  // Карта клиентов для локаций спроса и роли объектов из заказов/операций
+  const saleCustMap=new Map(),saleLocSet=new Set();
   if(DS&&DS.orders){
     DS.orders.forEach(o=>{
-      if(o.loc&&o.cl){
-        if(!saleCustMap.has(o.loc))saleCustMap.set(o.loc,new Set());
-        saleCustMap.get(o.loc).add(o.cl);
+      if(o.loc){
+        saleLocSet.add(o.loc);
+        if(o.cl){
+          if(!saleCustMap.has(o.loc))saleCustMap.set(o.loc,new Set());
+          saleCustMap.get(o.loc).add(o.cl);
+        }
       }
     });
   }
+  const prodPlantSet=new Set(),procVendorSet=new Set();
+  if(DS&&DS.ops){
+    for(let i=0;i<DS.ops.length;i++){
+      const op=DS.ops[i];
+      if(op.type==='production'&&op.pl)prodPlantSet.add(op.pl);
+      else if(op.type==='procurement'&&op.vd)procVendorSet.add(op.vd);
+    }
+  }
+
+  // Множество площадок, отгружающих наружу, и объёмы узлов за один проход
+  const finalPlantSet = new Set();
+  const volOut=new Map(),volIn=new Map();
+  legsList.forEach(l=>{
+    volOut.set(l.fr,(volOut.get(l.fr)||0)+l.v);
+    volIn.set(l.to,(volIn.get(l.to)||0)+l.v);
+    if((l.fr.startsWith('Plant_')||prodPlantSet.has(l.fr)) &&
+       (l.to.startsWith('Sale_')||l.to.startsWith('Dispatch_')||l.to.startsWith('Port_')||saleLocSet.has(l.to))){
+      finalPlantSet.add(l.fr);
+    }
+  });
 
   // Сбор уникальных узлов
   const nodeSet=new Set();
@@ -3123,7 +3154,7 @@ function chFlow(id,h,legsList,fmt,cb){
     });
   }
 
-  // Определение роли и колонки узла
+  // Определение роли и колонки узла (префиксы + фолбэк по факту ролей DS и топологии потока)
   const getNodeMeta=name=>{
     const s=String(name||'');
     if(s.startsWith('Sale_')||s.startsWith('Cust_')||s.includes('Клиент'))
@@ -3132,7 +3163,7 @@ function chFlow(id,h,legsList,fmt,cb){
       return {st:4,cat:'dispatch',title:'Точка отгрузки',icon:'📍',col:CH.warn};
     if(s.startsWith('Port_')||s.startsWith('Hub_')||s.startsWith('Порт'))
       return {st:3,cat:'port',title:'Порт / Хаб',icon:'⚓',col:CH.d6};
-    if(s.startsWith('Plant_')||s.startsWith('Завод')){
+    if(s.startsWith('Plant_')||s.startsWith('Завод')||prodPlantSet.has(s)){
       if(isInterplantOnly){
         const rnk=Math.min(3,interplantRanks.get(name)||0);
         if(rnk===0) return {st:0,cat:'donor',title:'Первичный завод (Донор)',icon:'⛏️',col:CH.d4};
@@ -3145,15 +3176,22 @@ function chFlow(id,h,legsList,fmt,cb){
       }
       return {st:1,cat:'plant_semi',title:'Производство полуфабрикатов',icon:'⚙️',col:CH.d2};
     }
-    if(s.startsWith('Vendor_')||s.startsWith('Поставщик'))
+    if(s.startsWith('Vendor_')||s.startsWith('Поставщик')||procVendorSet.has(s))
       return {st:0,cat:'vendor',title:'Поставщик сырья',icon:'📦',col:CH.d4};
-    return {st:3,cat:'other',title:'Узел сети',icon:'🏢',col:CH.ctrl};
+    if(saleLocSet.has(s))
+      return {st:5,cat:'sale',title:'Локация спроса',icon:'🎯',col:CH.ok};
+    const hasIn=volIn.has(name),hasOut=volOut.has(name);
+    if(!hasIn&&hasOut)
+      return {st:1,cat:'other',title:'Отправитель',icon:'🏭',col:CH.d2};
+    if(hasIn&&!hasOut)
+      return {st:5,cat:'other',title:'Получатель',icon:'🎯',col:CH.ok};
+    return {st:3,cat:'other',title:'Узел сети',icon:'🏢',col:CH.ctrl||CH.sub};
   };
 
   const allNodes=nodeArr.map(name=>{
     const meta=getNodeMeta(name);
-    const vOut=S(legsList.filter(l=>l.fr===name),l=>l.v);
-    const vIn=S(legsList.filter(l=>l.to===name),l=>l.v);
+    const vOut=volOut.get(name)||0;
+    const vIn=volIn.get(name)||0;
     const vol=Math.max(vOut,vIn,1);
     let extra='';
     if(meta.cat==='sale'&&saleCustMap.has(name)){
@@ -3231,7 +3269,7 @@ function chFlow(id,h,legsList,fmt,cb){
   const isConnectedNode = n => !chainSel || chainSel.nodes.has(n.id);
 
   // Отрисовка лент потоков (Sankey Bezier)
-  const maxLegVol=Math.max(...legsList.map(l=>l.v),1);
+  const maxLegVol=Math.max(maxOf(legsList,l=>l.v),1);
   legsList.slice().sort((a,b)=>a.v-b.v).forEach(l=>{
     const src=nodeMap.get(l.fr),dst=nodeMap.get(l.to);
     if(!src||!dst)return;
@@ -4365,9 +4403,9 @@ function tabLG(){
         <a id="lgChainClear" class="tbar-link">снять выделение</a></div>`:''}
       <canvas id="l3"></canvas>
     </div>
-    <div class="card"><h3>Затраты по виду транспорта</h3><div class="sub">Клик — фильтр по виду</div><canvas id="l1"></canvas></div>
-    <div class="card"><h3>Класс операции перемещения</h3><div class="sub">Транспорт, внутризаводское, терминал, условие поставки</div><canvas id="l2"></canvas></div>
-    <div class="card"><h3>Топ плеч по затратам</h3><div class="sub">Клик — фильтр по виду транспорта плеча</div><canvas id="l4"></canvas></div>
+    <div class="card"><h3>Затраты по виду транспорта</h3><div class="sub">${cost>0?'Клик — фильтр по виду':'Тарифы не проставлены — показан объём, т (клик — фильтр по виду)'}</div><canvas id="l1"></canvas></div>
+    <div class="card"><h3>Класс операции перемещения</h3><div class="sub">Транспорт, внутризаводское, терминал, условие поставки${cost>0?'':' · по объёму, т'}</div><canvas id="l2"></canvas></div>
+    <div class="card"><h3>Топ плеч по затратам</h3><div class="sub">${cost>0?'Клик — фильтр по виду транспорта плеча':'Тарифы не проставлены — показан топ плеч по объёму, т'}</div><canvas id="l4"></canvas></div>
     <div class="card"><h3>Тариф по видам транспорта</h3><div class="sub">Только реальные ставки, ₽/т</div><canvas id="l5"></canvas></div>
     <div class="card w"><h3>Матрица плеч</h3><div class="sub">Тонны, затраты и удельный тариф. Сортировка и мультифильтры</div><div id="l6"></div></div>
   </div>`;
@@ -4449,23 +4487,36 @@ function tabLG(){
       flowReset(FLOW_ID);
       render();
     };
-    if(dispFlowLegs.length) chFlow(FLOW_ID,H(FLOW_ID,autoGraphHeight,0.36,360,820),dispFlowLegs,v=>nf(v)+' т',onNodeClick);
-    else{const g=cv('#l3',200);if(g){g.x.fillStyle=CH.axis;g.x.textAlign='center';g.x.font='13px '+FNT;
-      g.x.fillText('В выбранном контуре и виде транспорта нет перемещений',g.w/2,100)}}
+    /* Каждый график рисуется независимо: падение одного (например, графа
+       потоков на огромной сети) не должно гасить остальные — раньше ошибка
+       в chFlow оставляла пустыми все канвасы раздела при живых KPI. */
+    const drawSafe=(fn)=>{try{fn()}catch(e){console.error(e)}};
+    drawSafe(()=>{
+      if(dispFlowLegs.length) chFlow(FLOW_ID,H(FLOW_ID,autoGraphHeight,0.36,360,820),dispFlowLegs,v=>nf(v)+' т',onNodeClick);
+      else{const g=cv('#l3',200);if(g){g.x.fillStyle=CH.axis;g.x.textAlign='center';g.x.font='13px '+FNT;
+        g.x.fillText('В выбранном контуре и виде транспорта нет перемещений',g.w/2,100)}}
+    });
+    const hasCost = cost > 0;
+    const fmtTons = v => nf(v)+' т';
+    const byMDisp = hasCost ? byM : byM.slice().sort((a,b)=>b.v-a.v);
+    drawSafe(()=>chH('#l1',H('#l1',240,0.5),byMDisp.map((m,i)=>({k:m.k,v:hasCost?m.c:m.v,c:PAL[i%PAL.length],
+      tip:`<b>${m.k}</b><br>Затраты: ${bn(m.c)}<br>Объём: ${nf(m.v)} т<br>Тариф: ${nf(m.rate)} ₽/т<br>Класс: ${TCLASS[m.k]||'—'}`})),hasCost?bn:fmtTons,it=>setF('tm',it.k)));
+    const byCDisp = hasCost ? byC : byC.slice().sort((a,b)=>b.v-a.v);
+    drawSafe(()=>chDonut('#l2',H('#l2',240,0.55),byCDisp.map((c,i)=>({k:c.k,v:hasCost?c.c:c.v,c:PAL[i%PAL.length]})),hasCost?'Затраты':'Объём',hasCost?bn:fmtTons,null));
 
-    chH('#l1',H('#l1',240,0.5),byM.map((m,i)=>({k:m.k,v:m.c,c:PAL[i%PAL.length],
-      tip:`<b>${m.k}</b><br>Затраты: ${bn(m.c)}<br>Объём: ${nf(m.v)} т<br>Тариф: ${nf(m.rate)} ₽/т<br>Класс: ${TCLASS[m.k]||'—'}`})),bn,it=>setF('tm',it.k));
-    chDonut('#l2',H('#l2',240,0.55),byC.map((c,i)=>({k:c.k,v:c.c,c:PAL[i]})),'Затраты',bn,null);
-
-    const legsByCost=legs.slice().sort((a,b)=>b.c-a.c);
-    chH('#l4',H('#l4',260,0.55),legsByCost.slice(0,9).map(l=>({k:l.fr+' → '+l.to,v:l.c,tm:l.tm,c:CH.d1,
-      tip:`<b>${l.fr} → ${l.to}</b><br>${l.tm} · ${nf(l.v)} т<br>Продукты: ${l.prods.join(', ')||'—'}<br>Затраты: ${bn(l.c)}<br>Тариф: ${nf(l.rate)} ₽/т`})),bn,it=>setF('tm',it.tm));
+    const legsTop = hasCost ? legs.slice().sort((a,b)=>b.c-a.c) : legs;
+    drawSafe(()=>chH('#l4',H('#l4',260,0.55),legsTop.slice(0,9).map(l=>({k:l.fr+' → '+l.to,v:hasCost?l.c:l.v,tm:l.tm,c:CH.d1,
+      tip:`<b>${l.fr} → ${l.to}</b><br>${l.tm} · ${nf(l.v)} т<br>Продукты: ${l.prods.join(', ')||'—'}<br>Затраты: ${bn(l.c)}<br>Тариф: ${nf(l.rate)} ₽/т`})),hasCost?bn:fmtTons,it=>setF('tm',it.tm)));
 
     const rm=byM.filter(m=>m.rate>1).sort((a,b)=>b.rate-a.rate);
-    chBars('#l5',H('#l5',260,0.45),rm.map(m=>m.k),[{c:CH.d6,v:rm.map(m=>m.rate)}],v=>nf(v/1000,1)+'k',
-      i=>`<b>${rm[i].k}</b><br>Тариф: ${nf(rm[i].rate)} ₽/т<br>Объём: ${nf(rm[i].v)} т`,i=>setF('tm',rm[i].k),1,1);
+    drawSafe(()=>{
+      if(rm.length) chBars('#l5',H('#l5',260,0.45),rm.map(m=>m.k),[{c:CH.d6,v:rm.map(m=>m.rate)}],v=>nf(v/1000,1)+'k',
+        i=>`<b>${rm[i].k}</b><br>Тариф: ${nf(rm[i].rate)} ₽/т<br>Объём: ${nf(rm[i].v)} т`,i=>setF('tm',rm[i].k),1,1);
+      else{const g=cv('#l5',220);if(g){g.x.fillStyle=CH.axis;g.x.textAlign='center';g.x.font='13px '+FNT;
+        g.x.fillText('Все перемещения — строки-заглушки (тариф ≤ 1 ₽/т)',g.w/2,110);bind(g.c)}}
+    });
 
-    dtable('#l6',[
+    drawSafe(()=>dtable('#l6',[
       {k:'fr',t:'Откуда',left:1,flt:1},
       {k:'to',t:'Куда',left:1,flt:1},
       {k:'tm',t:'Вид',flt:1},
@@ -4475,7 +4526,7 @@ function tabLG(){
       {k:'c',t:'Затраты, млн',num:1,f:v=>nf(v/1e6,1)},
       {k:'rate',t:'Тариф ₽/т',num:1,f:v=>nf(v),cls:v=>v>10000?'neg':v>3000?'mid':''},
       {k:'layer',t:'Контур',flt:1,v:l=>l.layer==='distrib'?'Дистрибуция':l.layer==='interplant'?'Межзаводской':'Снабжение'}
-    ],legs,{key:'lg_legs',sort:'v',dir:'desc',h:350,csv:1,name:'legs'});
+    ],legs,{key:'lg_legs',sort:'v',dir:'desc',h:350,csv:1,name:'legs'}));
   },0);
 
   const topLeg=legs.slice().sort((a,b)=>b.c-a.c)[0]||{fr:'—',to:'—',c:0,v:0,tm:'—'};
