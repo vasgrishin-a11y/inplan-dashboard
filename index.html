@@ -951,6 +951,11 @@ const rate=(a,b,unit,d)=>b>0?nf(a/b,d||0)+(unit||''):'—';
 /* Доля с тем же правилом: нет базы — нет процента. */
 const pcOf=(a,b)=>b>0?pc(a/b):'—';
 const S=(a,f)=>a.reduce((s,o)=>s+(f(o)||0),0);
+/* max/min через цикл: Math.max(...arr) на сотнях тысяч операций/заказов
+   роняет стек (Maximum call stack size exceeded) — на больших версиях
+   вкладка «Данные и качество» и «Производство» падали целиком. */
+const maxOf=(a,f)=>{let m=-Infinity;for(let i=0;i<a.length;i++){const v=f(a[i]);if(v>m)m=v}return m};
+const minOf=(a,f)=>{let m=Infinity;for(let i=0;i<a.length;i++){const v=f(a[i]);if(v<m)m=v}return m};
 const uq=(a,f)=>[...new Set(a.map(f).filter(x=>x!==''&&x!=null))].sort();
 /* Единое представление периода во всём интерфейсе. Внутри заказов хранится
    канонический номер бакета (0, 1, …), снаружи он всегда называется P0, P1, … .
@@ -4523,7 +4528,7 @@ function tabPD(){
      avgCapUtil>0.9?'neg':avgCapUtil>0.75?'mid':'pos'],
    ['Узких мест (≥90%)',DS.hasCap?nf(bnList.length)+' '+plural(bnList.length,['ресурс','ресурса','ресурсов']):'—',DS.hasCap?`${bnList.filter(b=>b.isCrit).length} перегружены на 100%+`:'требуется capacity_view_sp',bnList.length?'neg':'pos'],
    ['Задействовано заводов',nf(byPl.length),uq(O,r=>r.rs).length+' '+plural(uq(O,r=>r.rs).length,['ресурс','ресурса','ресурсов']),''],
-   ['Максимальная глубина BOM',nf(Math.max(...O.map(r=>r.dp||1))),'уровней разузлования','mid']
+   ['Максимальная глубина BOM',nf(maxOf(O,r=>r.dp||1)),'уровней разузлования','mid']
   ];
 
   const html=`
@@ -4644,7 +4649,7 @@ function tabPD(){
       `Производство составляет <span class="h">${bn(cost)}</span> (${pc(cost/Math.max(totCost,1))} затрат цепочки), средний передел ${nf(cost/Math.max(vol,1))} ₽/т.`,
       `Ключевая площадка: <span class="h">${topPl.k}</span> — ${pc(topPl.c/Math.max(cost,1))} производственных затрат.`,
       `Самый дорогой передел: <span class="h">${maxRt.k}</span> — ${nf(maxRt.rate)} ₽/т (${maxRt.pr} на ${maxRt.pl}).`,
-      `Глубина разузлования достигает <span class="h">${Math.max(...O.map(r=>r.dp||1))}</span> уровней — стоимость накапливается каскадно, локальная экономия на нижнем уровне мультиплицируется вверх.`,
+      `Глубина разузлования достигает <span class="h">${maxOf(O,r=>r.dp||1)}</span> уровней — стоимость накапливается каскадно, локальная экономия на нижнем уровне мультиплицируется вверх.`,
       multi.length?`Продукты, выпускаемые на нескольких площадках: ${multi.slice(0,3).map(m=>m.k).join(' | ')} — есть база для сравнения себестоимости заводов.`:`Мультизаводского выпуска одного продукта под фильтром не выявлено.`]},
     {t:'Аномалии',i:[
       DS.hasCap&&DS.capacity.length
@@ -4670,7 +4675,7 @@ function tabPC(){
   const byV=grp(O,r=>r.vd,v=>({c:S(v,r=>r.cost),v:S(v,r=>r.v),sku:uq(v,x=>x.pr).length,
     rate:S(v,r=>r.cost)/Math.max(S(v,r=>r.v),1)})).sort((a,b)=>b.c-a.c);
   const byM=grp(O,r=>r.pr,v=>({c:S(v,r=>r.cost),v:S(v,r=>r.v),vd:uq(v,x=>x.vd),
-    rate:S(v,r=>r.cost)/Math.max(S(v,r=>r.v),1),min:Math.min(...v.map(x=>x.r)),max:Math.max(...v.map(x=>x.r))}))
+    rate:S(v,r=>r.cost)/Math.max(S(v,r=>r.v),1),min:minOf(v,x=>x.r),max:maxOf(v,x=>x.r)}))
     .sort((a,b)=>b.c-a.c);
   const byP=grp(O,r=>r.p,v=>({c:S(v,r=>r.cost),v:S(v,r=>r.v),rate:S(v,r=>r.cost)/Math.max(S(v,r=>r.v),1)})).sort((a,b)=>periodCompare(a.k,b.k));
   const infl=byM.filter(m=>m.max>m.min).map(m=>({...m,gr:m.max/m.min-1})).sort((a,b)=>b.gr-a.gr);
@@ -5614,7 +5619,7 @@ function tabDQ(){
       :`Горизонт непрерывен: периоды с ${ps[0]} по ${ps[ps.length-1]}, всего ${ps.length}.`,
     gaps.length?'Догрузить полный файл: выводы о динамике маржи и тарифов на разрывном горизонте ненадёжны.':'—');
 
-  const maxDp=Math.max(...ops.map(r=>r.dp||0),0);
+  const maxDp=Math.max(maxOf(ops,r=>r.dp||0),0);
   add(maxDp>=9?'w':'i','Глубина разузлования',
     `Максимальная глубина дерева операций — ${maxDp} уровней. Операций с глубиной семь и более: ${ops.filter(r=>(r.dp||0)>=7).length}.`,
     maxDp>=9?'Глубокие цепочки каскадно накапливают стоимость и делают себестоимость чувствительной к ошибке на нижнем уровне. Проверить корректность коэффициентов расхода.':'—');
