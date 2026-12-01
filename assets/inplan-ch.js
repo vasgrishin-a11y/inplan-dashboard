@@ -786,7 +786,8 @@ async function loadVersionAgg(db, gran){
 
   const opsTask = chQuery(`SELECT ${q('operation_type')} AS t,
       sum(toFloat64(abs(${q('cost_rate_of_operation')})) * toFloat64(${q('order_operation_volume')})) AS c,
-      sum(toFloat64(${q('order_operation_volume')})) AS v, count() AS n
+      sum(toFloat64(${q('order_operation_volume')})) AS v, count() AS n,
+      countIf(abs(toFloat64(${q('cost_rate_of_operation')})) <= 1) AS stubN
     FROM ${S_MD_OPS}
     WHERE abs(toFloat64(${q('order_operation_volume')})) > ${ZERO_TOL_SQL}
     GROUP BY t`);
@@ -964,8 +965,20 @@ async function loadVersionAgg(db, gran){
     return {ok:true, ti};
   })().catch(err=>({ok:false, err}));
 
-  const [tot, msRes, ops, [dP,dPr,dCl], covRes, pgRes, capRes, rcRes, dcPenRes, tiPenRes] =
-    await Promise.all([totTask, msTask, opsTask, dimsTask, covTask, pgTask, capTask, rcTask, dcPenTask, tiPenTask]);
+  /* Рецепты: bom_num есть не в каждой схеме. Колонка опубликована, но пустая
+     на всю схему — отдельный дефект публикации (3541: 0 из 29034), который
+     раньше выглядел как «просто нет рецептов» без единого объяснения. */
+  const bomTask = (async ()=>{
+    const cols = await getMarkingDemandCols(db);
+    if(!cols || !cols.has('bom_num')) return {ok:false, skipped:true};
+    const rows = await chQuery(`SELECT countIf(bom_num IS NOT NULL AND bom_num != '') AS filled,
+        count() AS n
+      FROM ${src(db,'marking_demand', null, ['bom_num'])}`);
+    return {ok:true, ...(rows[0]||{})};
+  })().catch(err=>({ok:false, err}));
+
+  const [tot, msRes, ops, [dP,dPr,dCl], covRes, pgRes, capRes, rcRes, dcPenRes, tiPenRes, bomRes] =
+    await Promise.all([totTask, msTask, opsTask, dimsTask, covTask, pgTask, capTask, rcTask, dcPenTask, tiPenTask, bomTask]);
 
   Object.assign(out.totals, tot[0]||{});
 
@@ -999,6 +1012,38 @@ async function loadVersionAgg(db, gran){
     if(Math.abs(v) <= ZERO_TOL && Math.abs(c) <= ZERO_TOL) return;
     out.totals.byOp[r.t] = {c, v, n:num(r.n)};
   });
+
+  /* 8.2.1 полнота операционных данных — заметки для значка ⚠.
+     T2 молча отбрасывает неизвестные operation_type, а отсутствие типа в
+     данных оставляло вкладку пустой без объяснения: версия 3541 без
+     production выглядела «просто битой», а 54% строк-заглушек по тарифу —
+     «просто дешёвыми» (диагностика 2026-11-30). Раньше ни один из этих
+     дефектов не доходил до пользователя. */
+  const KNOWN_OP = Object.keys(T2);
+  const OP_TAB = {movement:'Логистика', production:'Производство',
+    procurement:'Закупки', stock:'Запасы'};
+  const seenOp = new Set(ops.map(r=>String(r.t==null?'':r.t).toLowerCase()).filter(Boolean));
+  if(ops.length && !seenOp.size){
+    out.notes.push('operation_type пуст во всех строках — операции не попали в графики');
+  }else if(seenOp.size){
+    const unknownOp = [...seenOp].filter(t=>!KNOWN_OP.includes(t));
+    if(unknownOp.length)
+      out.notes.push('неподдержанные типы операций: '+unknownOp.join(', ')+
+        ' — их строки отброшены и не попали в графики');
+    const missingOp = KNOWN_OP.filter(t=>!seenOp.has(t));
+    if(missingOp.length)
+      out.notes.push('нет операций типа: '+missingOp.join(', ')+
+        ' — пустые вкладки: '+missingOp.map(t=>OP_TAB[t]||t).join(', '));
+    if(ops.some(r=>!(r.t!=null && String(r.t).trim())))
+      out.notes.push('часть операций без operation_type — эти строки не попали в графики');
+  }
+  const opRows = ops.reduce((s,r)=>s+num(r.n),0);
+  const stubRows = ops.reduce((s,r)=>s+num(r.stubN),0);
+  if(opRows>0 && stubRows*2>=opRows)
+    out.notes.push('тарифы-заглушки: '+nf(stubRows)+' из '+nf(opRows)+' операций, '+
+      Math.round(stubRows*100/opRows)+'% — затраты по ним в графиках равны нулю');
+  if(bomRes.ok && num(bomRes.n)>0 && !(num(bomRes.filled)>0))
+    out.notes.push('bom_num пуст во всех строках — колонка «Рецепт или маршрут» будет пустой');
 
   /* 8.3 разрезы для тепловой карты сравнения */
   out.dims.period  = dP.map(r=>({k:String(r.k), mar:num(r.mar), sal:num(r.sal), unm:num(r.unm)}));
