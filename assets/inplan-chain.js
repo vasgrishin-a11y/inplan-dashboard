@@ -26,6 +26,18 @@
     return [...groups.values()];
   }
 
+  // Только визуальный отбор: тариф/ID без объёма, затрат или потребления — не поток.
+  // Финансовые итоги и исходный реестр при этом не пересчитываются.
+  const hasActivity = op => [op.v, op.cost, op.rc].some(v => n(v) !== 0);
+  const activeSteps = ops => steps(ops).filter(hasActivity);
+  function businessTitle(step) {
+    const action = LABELS[step.type] || step.type || 'Операции';
+    const place = step.type === 'movement'
+      ? [step.fr || 'Отправитель не указан', step.to || 'Получатель не указан'].join(' → ')
+      : step.pl || step.vd || '';
+    return [action, step.pr, place].filter(Boolean).join(' · ');
+  }
+
   // Ранги по реальным маршрутам, а не по длине BOM-ID или имени объекта.
   // Циклы и самоперемещения сохраняются; алгоритм всегда завершается.
   function rank(nodes, edges) {
@@ -69,7 +81,7 @@
       if (!nodes.has(k)) nodes.set(k, { key: k, loc: loc || '', title: loc || 'Локация не указана', rows: new Set(), local: [], cost: 0, col: 0 });
       return nodes.get(k);
     };
-    steps(ops).forEach(step => {
+    activeSteps(ops).forEach(step => {
       if (step.type === 'movement') {
         const from = getSite(step.fr, step.key + ':from'), to = getSite(step.to, step.key + ':to');
         step.rows.forEach(r => { from.rows.add(r); to.rows.add(r); });
@@ -90,14 +102,14 @@
   }
 
   function hierarchy(ops, pct = 0, metric = 'vol', basis = 0) {
-    const all = steps(ops), byOid = new Map(), nodes = new Map(), edges = [];
+    const all = activeSteps(ops), byOid = new Map(), nodes = new Map(), edges = [];
     all.forEach(s => { if (s.oid) { if (!byOid.has(s.oid)) byOid.set(s.oid, []); byOid.get(s.oid).push(s); } });
-    all.forEach(s => nodes.set(s.key, { ...s, title: s.pr || LABELS[s.type] || s.type, group: false }));
+    all.forEach(s => nodes.set(s.key, { ...s, title: businessTitle(s), group: false }));
     const resolve = oid => {
       const found = byOid.get(oid) || [];
       if (found.length === 1) return found[0].key;
       const k = key('BOM:', [oid]);
-      if (!nodes.has(k)) nodes.set(k, { key: k, oid, title: 'Ветка ' + oid, group: true, rows: [], cost: 0, v: 0 });
+      if (!nodes.has(k)) nodes.set(k, { key: k, oid, title: 'Состав цепочки', group: true, rows: [], cost: 0, v: 0 });
       return k;
     };
     all.forEach(s => {
@@ -125,7 +137,13 @@
         parts.pop();
       }
     });
-    groupRows.forEach((rows, k) => { const v = nodes.get(k); v.rows = [...rows]; v.cost = sum(v.rows, r => r.cost); });
+    groupRows.forEach((rows, k) => {
+      const v = nodes.get(k); v.rows = [...rows]; v.cost = sum(v.rows, r => r.cost);
+      const materials = [...new Set(v.rows.map(r => r.pr).filter(Boolean))].sort();
+      const types = [...new Set(v.rows.map(r => r.type).filter(Boolean))];
+      const label = types.length === 1 ? (LABELS[types[0]] || types[0]) : 'Состав цепочки';
+      v.title = label + (materials.length ? ' · ' + materials.slice(0, 2).join(', ') + (materials.length > 2 ? ` и ещё ${materials.length - 2}` : '') : ' · материалы не указаны');
+    });
     // Сворачиваем только операции одного типа и одного родителя. Их исходные
     // строки остаются доступны по клику; транзитные узлы не удаляются.
     if (pct > 0 && basis > 0) {
@@ -143,7 +161,7 @@
         const parent = parents.get(list[0].key), removed = new Set(list.map(s => s.key));
         removed.forEach(k => nodes.delete(k));
         for (let i = links.length - 1; i >= 0; i--) if (removed.has(links[i].from)) links.splice(i, 1);
-        nodes.set(k, { key: k, title: `${LABELS[list[0].type] || list[0].type}: ${list.length} операций`,
+        nodes.set(k, { key: k, title: `${LABELS[list[0].type] || list[0].type} · ${list[0].pr || 'Материал не указан'} · ${list.length} операций`,
           type: list[0].type, oid: '', group: false, micro: true, rows: list.flatMap(s => s.rows),
           cost: sum(list, s => s.cost), v: sum(list, s => s.v) });
         links.push({ from: k, to: parent });
@@ -165,7 +183,7 @@
 
   function roles(ops, orders = []) {
     const suppliers = new Set(), plants = new Set(), warehouses = new Set();
-    ops.forEach(o => {
+    ops.filter(hasActivity).forEach(o => {
       if (o.type === 'procurement') { if (o.vd) suppliers.add(o.vd); if (o.pl) suppliers.add(o.pl); }
       if (o.type === 'production' && o.pl) plants.add(o.pl);
       if (o.type === 'stock' && o.pl) warehouses.add(o.pl);
@@ -179,5 +197,5 @@
     if (r.demand.has(leg.to)) return 'distrib';
     return 'other';
   }
-  root.InplanChain = { TYPES, LABELS, steps, network, routeLayout, hierarchy, costs, roles, layer };
+  root.InplanChain = { TYPES, LABELS, steps, hasActivity, activeSteps, businessTitle, network, routeLayout, hierarchy, costs, roles, layer };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
