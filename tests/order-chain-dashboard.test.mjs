@@ -70,13 +70,13 @@ test('все режимы цепочки и фильтры, включая то�
     if(id==='fltOpPd')assert.ok(c.getContext('2d').texts.some(s=>s.includes('Нет операций')));
   }
   for(const id of ['vmSwim','vmBOM','vmWf','vmProdRes','vmLogRes','vmStages']){
-    await a.click(id);assert.equal(typeof a.d.getElementById('treeCanvas').onmousemove,'function',id);
+    await a.click(id);if(id==='vmBOM')assert.ok(a.d.getElementById('businessBOM'));else assert.equal(typeof a.d.getElementById('treeCanvas').onmousemove,'function',id);
     if(id==='vmSwim')assert.equal(a.d.getElementById('treeCanvas')._h.filter(h=>h.h===58).length,6);
     if(id==='vmBOM'){
       assert.equal(a.json("treeGraphModel(DS.ops,DS.orders[0],'bom').nodes.filter(n=>!n.group)").length,6);
     }
   }
-  await a.click('treeUnitCost');
+  await a.click('vmSwim');await a.click('treeUnitCost');
   assert.ok(a.d.querySelector('.chain-cost-summary').textContent.includes('587'));
   assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
@@ -178,5 +178,199 @@ test('параллельные маршруты разных видов тран
   await a.go('tree');
   const legs=a.d.getElementById('treeCanvas')._h.filter(h=>h.h===18&&h.html.includes('LI_OT_Ekat → LI_FS_66413'));
   assert.equal(legs.length,2);assert.ok(Math.abs(legs[0].y-legs[1].y)>=24);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+
+test('сверка: расхождения до 1 ₽ не вызывают предупреждений, суммы не меняются',async t=>{
+  const a=await app(t);
+  for(const delta of [0,0.5,-0.5,1,-1,1.004,-1.004,1.01,-1.01,100]){
+    a.ev(`DS.orders[0].cost=587790+(${delta});DS.orders[0].rev=700000;DS.orders[0].mar=112210;`);
+    const html=a.ev('chainCostSummary(DS.ops,DS.orders[0])');
+    const holder=a.d.createElement('div');holder.innerHTML=html;
+    assert.equal(holder.querySelectorAll('.dq.w').length,Math.abs(delta)>1.005?2:0,`разница ${delta}`);
+    assert.ok(holder.textContent.includes('Нераспределённая разница'));
+    const costs=a.json('InplanChain.costs(DS.ops,DS.orders[0])');
+    assert.equal(costs.detail,587790);
+    assert.ok(Math.abs(costs.residual-delta)<1e-8);
+    assert.ok(Math.abs(costs.financeGap+delta)<1e-8);
+  }
+  // Точный пример из обращения: 50 копеек при итоговой себестоимости 376835 ₽.
+  const html=a.ev('chainCostSummary([{type:"movement",fr:"A",to:"B",cost:376834.5}],{cost:376835,rev:500000,mar:123165})');
+  assert.ok(!html.includes('class="dq w"'));
+  assert.ok(html.includes('0,50'));
+});
+
+
+test('бизнес-эшелоны: без фиктивного завода, отгрузка отдельно от оборота, выбор объекта и плеча',async t=>{
+  const a=await app(t);await a.go('tree');
+  const model=a.json('businessChainModel(DS.ops,DS.orders[0])');
+  assert.deepEqual(model.columns.map(c=>c.id),['supplier','warehouse']);
+  assert.equal(model.nodes.length,3);
+  assert.equal(model.nodes.reduce((s,n)=>s+n.cost,0)+model.edges.reduce((s,e)=>s+e.cost,0),587790);
+  const overview=a.d.getElementById('businessChain');
+  assert.match(overview.textContent,/Отгрузка клиенту: 210,00 т/);
+  assert.equal(overview.querySelectorAll('.chain-client').length,1);
+  assert.equal(overview.querySelectorAll('tbody tr').length,2);
+  const site=[...overview.querySelectorAll('button')].find(b=>b.textContent==='LI_OT_Ekat');site.click();await a.tick();
+  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,4);
+  const leg=[...a.d.querySelectorAll('#businessChain tbody button')].find(b=>b.textContent.includes('LI_FS_66413'));leg.click();await a.tick();
+  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,2);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('эшелоны: производство, смешанные роли, циклы и неизвестные локации не выдумывают материальный баланс',async t=>{
+  const a=await app(t);
+  const ops=[...fixture4073,{o:4073,p:0,type:'production',oid:'P',pl:'Factory',pr:'LI_DF',v:20,cost:500},
+    {o:4073,p:0,type:'stock',oid:'S',pl:'Factory',pr:'LI_DF',v:5,cost:10},
+    {o:4073,p:0,type:'movement',oid:'M',fr:'LI_FS_66413',to:'LI_OT_Ekat',pr:'LI_DF',v:1,cost:50},
+    {o:4073,p:0,type:'movement',oid:'U',fr:'',to:'Transit',pr:'LI_DF',v:1,cost:30}];
+  const m=a.json(`businessChainModel(${JSON.stringify(ops)},DS.orders[0])`);
+  assert.ok(m.cyclic);
+  assert.equal(m.columns.find(c=>c.id==='plant').nodes.length,1);
+  assert.ok(m.columns.find(c=>c.id==='plant').nodes[0].roles.includes('Запас (stock)'));
+  assert.equal(m.nodes.reduce((s,n)=>s+n.cost,0)+m.edges.reduce((s,e)=>s+e.cost,0),588380);
+  assert.equal(m.nodes.filter(n=>n.loc==='Factory').length,1);
+  assert.ok(m.columns.find(c=>c.id==='other').nodes.some(n=>!n.loc));
+});
+
+test('BOM: раскрытие, поиск с родителями и выбор исходных строк без canvas',async t=>{
+  const a=await app(t);await a.go('tree');await a.click('vmBOM');
+  assert.equal(a.d.querySelectorAll('#businessBOM tbody tr').length,1);
+  let button=a.d.querySelector('#businessBOM .bom-toggle');assert.equal(button.getAttribute('aria-expanded'),'false');
+  button.click();await a.tick();
+  assert.ok(a.d.querySelectorAll('#businessBOM tbody tr').length>1);
+  a.d.getElementById('chainBomSearch').value='A.2.B';await a.click('chainBomSearchApply');
+  assert.ok(a.d.querySelector('#businessBOM [title="ID операции: A.2.B"]'));
+  const row=[...a.d.querySelectorAll('#businessBOM .chain-select')].find(b=>b.title==='ID операции: A.2.B');
+  assert.ok(row);row.click();await a.tick();
+  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,1);
+  await a.click('chainBomCollapse');
+  assert.equal(a.d.querySelectorAll('#businessBOM tbody tr').length,1);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('большие заказы: обзор группирует объекты, BOM ограничен страницей, все строки доступны',async t=>{
+  const a=await app(t);
+  const ops=Array.from({length:650},(_,i)=>({o:4073,p:0,t:'pc',oid:'A.'+i,pl:'Vendor '+i,pr:'LI_DF',v:1,r:10}));
+  a.ev(`DS=build({orders:DS.orders,ops:${JSON.stringify(ops)}});CHAIN_BOM_QUERY='';CHAIN_BOM_OPEN.clear();`);
+  await a.go('tree');
+  assert.equal(a.d.querySelectorAll('#businessChain [data-chain-group]').length,1);
+  assert.equal(a.d.querySelectorAll('#businessChain .chain-echelon:first-child > .chain-site').length,3);
+  assert.ok(a.d.querySelector('#chainTechnical').textContent.includes('выберите тип операций'));
+  await a.click('vmSwim');
+  assert.equal(a.d.querySelectorAll('#businessLanes details').length,650);
+  assert.ok(a.d.getElementById('treeCanvas').parentElement.hidden);
+  await a.click('vmBOM');
+  assert.equal(a.d.querySelectorAll('#businessBOM tbody tr').length,1);
+  a.d.querySelector('.bom-toggle').click();await a.tick();
+  assert.equal(a.d.querySelectorAll('#businessBOM tbody tr').length,150);
+  await a.click('chainBomNext');assert.equal(a.d.querySelectorAll('#businessBOM tbody tr').length,150);
+  a.d.getElementById('chainBomSearch').value='A.649';await a.click('chainBomSearchApply');
+  assert.equal(a.d.querySelectorAll('#businessBOM tbody tr').length,2);
+  assert.match(a.d.getElementById('businessBOM').textContent,/Vendor 649/);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('логистика: бизнес-эшелоны, маршрут до исходных строк, согласованный отбор транспорта и контура',async t=>{
+  const a=await app(t);await a.go('lg');
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/587.*790,00/);
+  assert.equal(a.d.querySelectorAll('#logisticsBusiness .chain-echelon').length,2);
+  assert.equal(a.d.querySelectorAll('#l6 tbody tr').length,2);
+  const truckButton=[...a.d.querySelectorAll('[data-lg-route]')].find(b=>b.dataset.lgRoute.includes('Truck'));
+  truckButton.click();await a.tick();
+  assert.equal(a.d.querySelectorAll('#lgRouteRows tbody tr').length,2);
+  assert.match(a.d.getElementById('lgRouteDetail').textContent,/99.*750,00/);
+  await a.click('lgRouteClose');
+  a.d.querySelector('[data-ltm="Truck"]').click();await a.tick();
+  assert.equal(a.d.querySelectorAll('#l6 tbody tr').length,1);
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/99.*750,00/);
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/Оборот: 210,00 т/);
+  assert.ok(!a.d.getElementById('lgRouteDetail'));
+  const l1Tips=a.d.getElementById('l1')._h.map(h=>h.html).join(' ');
+  assert.ok(l1Tips.includes('Truck'));assert.ok(!l1Tips.includes('Rail'));
+  await a.click('lgLayerInbound');
+  assert.equal(a.d.querySelectorAll('#l6 tbody tr').length,1);
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/488.*040,00/);
+  await a.click('lgLayerInter');
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/нет маршрутов/);
+  assert.doesNotMatch(a.d.getElementById('main').textContent,/NaN|Infinity|Ошибка отрисовки/);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('логистика: выбор склада показывает сквозную цепочку заказов и снимается',async t=>{
+  const a=await app(t);await a.go('lg');
+  const button=[...a.d.querySelectorAll('[data-lg-node]')].find(b=>b.dataset.lgNode==='LI_OT_Ekat');
+  assert.ok(button);button.click();await a.tick();
+  assert.deepEqual(a.json('F.nd'),['LI_OT_Ekat']);
+  assert.match(a.d.querySelector('.chain-note').textContent,/сквозная цепочка/);
+  assert.equal(a.d.querySelectorAll('#l6 tbody tr').length,2);
+  await a.click('lgChainClear');assert.deepEqual(a.json('F.nd'),[]);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('логистика: мультиресурсное плечо не удваивает объём, частично оценённый шаг не теряет затраты',async t=>{
+  const a=await app(t);
+  const ops=[{o:4073,p:0,t:'mv',oid:'X',fr:'A',to:'B',tm:'Truck',pr:'LI_DF',v:0.2,r:0,rs:'free'},
+    {o:4073,p:0,t:'mv',oid:'X',fr:'A',to:'B',tm:'Truck',pr:'LI_DF',v:0.2,r:100,rs:'paid'}];
+  a.ev(`DS=build({orders:DS.orders,ops:${JSON.stringify(ops)}});`);await a.go('lg');
+  const text=a.d.getElementById('logisticsBusiness').textContent;
+  assert.match(text,/20,00 ₽/);assert.match(text,/Оборот: 0,20 т/);
+  assert.match(a.d.getElementById('l6').textContent,/100,00/);
+  a.d.querySelector('[data-lg-route]').click();await a.tick();
+  assert.equal(a.d.querySelectorAll('#lgRouteRows tbody tr').length,2);
+  assert.match(a.d.getElementById('lgRouteDetail').textContent,/физических шагов: 1/);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('логистика: неизвестные концы, параллельный транспорт, циклы, нулевая стоимость и группировка объектов',async t=>{
+  const a=await app(t);
+  const ops=Array.from({length:125},(_,i)=>({o:4073,p:0,t:'mv',oid:'X.'+i,fr:'From '+i,to:'Hub',tm:'Truck',pr:'LI_DF',v:1,r:0}));
+  ops.push({o:4073,p:0,t:'mv',oid:'U',fr:'',to:'Hub',tm:'Rail',pr:'LI_DF',v:2,r:0},
+    {o:4073,p:0,t:'mv',oid:'P',fr:'From 0',to:'Hub',tm:'Rail',pr:'LI_DF',v:1,r:0},
+    {o:4073,p:0,t:'mv',oid:'C',fr:'Hub',to:'From 0',tm:'Truck',pr:'LI_DF',v:1,r:0});
+  a.ev(`DS=build({orders:DS.orders,ops:${JSON.stringify(ops)}});`);await a.go('lg');
+  assert.equal(a.d.querySelectorAll('#l6 tbody tr').length,100,'реестр ограничен страницей, не теряет остальные плечи');
+  assert.ok(a.d.querySelector('#logisticsBusiness details'));
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/Локация не указана/);
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/Оборот: 129,00 т/);
+  assert.match(a.d.getElementById('logisticsBusiness').textContent,/плеч: 128/);
+  assert.doesNotMatch(a.d.getElementById('main').textContent,/NaN|Infinity|бесплатн(ая|ые) перевозк/);
+  assert.ok(a.d.getElementById('l1')._h.length>0,'нулевые затраты не скрывают объёмы');
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('бизнес-подписи и нулевые данные: BOM/эшелоны/дорожки/логистика скрывают пустые шаги, но не нулевые тарифы',async t=>{
+  const a=await app(t);
+  a.ev(`DS.ops.push({o:4073,p:0,type:'production',oid:'EMPTY.1',pl:'Empty factory',pr:'Empty material',v:0,cost:0,rc:0,r:100});`);
+  await a.go('tree');
+  assert.ok(!a.d.getElementById('businessChain').textContent.includes('Empty factory'));
+  assert.ok(a.d.getElementById('businessChain').textContent.includes('LI_PR1_PNOC'),'реальная закупка с нулевыми затратами сохранена');
+  await a.click('vmBOM');
+  assert.doesNotMatch(a.d.getElementById('businessBOM').textContent,/Ветка |EMPTY|Empty material|Структурная группа ID/);
+  assert.ok(a.d.querySelector('#businessBOM .chain-select').textContent.includes('LI_DF'));
+  a.d.getElementById('chainBomSearch').value='EMPTY';await a.click('chainBomSearchApply');
+  assert.match(a.d.getElementById('businessBOM').textContent,/Нет совпадений/);
+  await a.click('vmSwim');
+  assert.ok(!a.d.getElementById('treeCanvas').getContext('2d').texts.join(' ').includes('Empty material'));
+  a.ev(`DS.ops.push({o:4073,p:0,type:'movement',oid:'NO',fr:'Empty source',to:'Empty destination',tm:'EMPTY_MODE',v:0,cost:0,rc:0,r:100});`);
+  await a.go('lg');
+  assert.doesNotMatch(a.d.getElementById('logisticsBusiness').textContent,/Empty source|Empty destination/);
+  assert.ok(!a.d.querySelector('[data-ltm="EMPTY_MODE"]'));
+  assert.equal(a.d.querySelectorAll('#l6 tbody tr').length,2);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('водопад и категориальные графики не рисуют нулевые статьи и не теряют клики ненулевых',async t=>{
+  const a=await app(t);await a.go('tree');await a.click('vmWf');
+  const texts=a.d.getElementById('treeCanvas').getContext('2d').texts;
+  assert.ok(!texts.includes('Производство'));
+  assert.ok(a.d.getElementById('treeCanvas')._h.every(h=>!h.html.includes('<b>Закупка</b>')),'денежная статья с нулём скрыта; объёмы закупки остаются в верхней части');
+  assert.ok(texts.some(s=>s.includes('Перемещение')));
+  a.ev(`chH('#treeCanvas',240,[{k:'Zero',v:0},{k:'Flow',v:10}],nf,it=>{window.pickedBusinessItem=it.k});`);
+  let hits=a.d.getElementById('treeCanvas')._h;
+  assert.equal(hits.length,1);assert.ok(hits[0].html.includes('Flow'));hits[0].cb();assert.equal(a.w.pickedBusinessItem,'Flow');
+  a.ev(`chDonut('#treeCanvas',240,[{k:'Zero',v:0},{k:'Flow',v:10}],'Доли',nf,null);`);
+  hits=a.d.getElementById('treeCanvas')._h;assert.ok(hits.every(h=>!h.html.includes('Zero')));
   assert.equal(a.errors.length,0,a.errors.join('\n'));
 });

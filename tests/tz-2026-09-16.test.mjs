@@ -212,13 +212,13 @@ test('переход по заказу с узкого места открыва
 
   /* Видимое состояние кнопок и карточки «Режим» совпадает с внутренним */
   assert.match(ctx.document.getElementById('vmStages').className, /\bp\b/, 'кнопка «Этапы цепи» активна');
-  const unit = ctx.document.getElementById('treeUnitVol');
-  assert.ok(unit, 'переключатель «Тонны» показан для режима этапов');
-  assert.match(unit.className, /\bp\b/, 'кнопка «Тонны» активна');
+  assert.ok(ctx.document.getElementById('businessChain'), 'основной вид — бизнес-эшелоны');
+  assert.match(ctx.document.getElementById('businessChain').textContent,/Отгрузка клиенту:/, 'тоннаж заказа показан явно');
+  assert.match(ctx.document.getElementById('businessChain').textContent,/Себестоимость заказа:/, 'стоимость показана одновременно с тоннажем');
   const modeCard = ctx.kpi('Режим');
   assert.ok(modeCard, 'карточка «Режим» есть');
-  assert.equal(modeCard.querySelector('.v').textContent.trim(), 'Физический объём, т',
-    'в карточке «Режим» сказано про тонны');
+  assert.equal(modeCard.querySelector('.v').textContent.trim(), 'Бизнес-эшелоны',
+    'в карточке указан бизнес-обзор');
   assert.deepEqual(ctx.noise, [], 'переход без ошибок: ' + ctx.noise.join(' | '));
 });
 

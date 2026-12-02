@@ -110,3 +110,27 @@ test('ранжирование большой сети не требует ко�
   assert.equal(graph.cyclic,false);
   assert.ok(graph.nodes.every(n=>n.col===0||n.col===1));
 });
+
+test('нулевые операции не создают объекты/плечи/BOM, но бесплатные потоки, затраты и часы сохранены',()=>{
+  const empty=move('Empty A','Empty B',{oid:'Z.1',v:0,cost:0,r:500});
+  assert.equal(C.network([empty]).nodes.length,0);
+  assert.equal(C.hierarchy([empty]).nodes.length,0);
+  const free=move('A','B',{oid:'F',v:10,cost:0});
+  const charge=move('C','D',{oid:'C',v:0,cost:-10});
+  const hours={...move('',''),oid:'H',type:'production',pl:'Factory',v:0,cost:0,rc:3};
+  assert.equal(C.activeSteps([empty,free,charge,hours]).length,3);
+  assert.equal(C.network([free,charge,hours]).edges.length,2);
+  assert.equal(C.network([hours]).nodes.length,1);
+  assert.equal(C.costs([empty,free,charge,hours],{cost:-10}).residual,0);
+});
+
+test('группы BOM названы по бизнес-составу, технический ID остаётся идентификатором',()=>{
+  const tree=C.hierarchy(fixture4073);
+  assert.ok(tree.nodes.filter(n=>n.group).length>0);
+  for(const n of tree.nodes){
+    assert.doesNotMatch(n.title,/Ветка |Без ID/);
+    assert.ok(n.title.includes('LI_DF'));
+    if(n.group)assert.ok(n.oid);
+  }
+  assert.ok(tree.nodes.some(n=>!n.group&&n.title.includes('Перемещение')));
+});
