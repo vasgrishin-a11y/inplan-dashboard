@@ -15,6 +15,8 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('inp
 <!-- Общие утилиты (esc, sany, xstr, num, pnum, plural, nf, тема) — общие с chain.html -->
 <script src="assets/inplan-common.js"></script>
 <script src="assets/inplan-chain.js"></script>
+<script src="assets/inplan-graph.js"></script>
+<link rel="stylesheet" href="assets/inplan-graph.css">
 <!-- ClickHouse-коннектор: подключение, реестр таблиц, версии планов -->
 <script src="assets/inplan-pg.js" defer></script>
 <script src="assets/inplan-ch.js" defer></script>
@@ -4236,7 +4238,7 @@ function tabDM(){
     +reconCard;
 }
 /* ═══════════════ 10. БЛОК: ЛОГИСТИКА ═══════════════ */
-let LG_ROUTE_KEY=null;
+let LG_ROUTE_KEY=null,LG_GRAPH_NODE_KEY=null;
 function logisticsBusinessModel(legs,roles){
   const nodes=new Map(),columns=[
     {id:'suppliers',title:'Источники закупки',nodes:[]},
@@ -4352,6 +4354,10 @@ function tabLG(){
   const contextOrders=fOrders().filter(o=>visibleOrderIds.has(o.id));
   const focusedLeg=legs.find(l=>l.k===LG_ROUTE_KEY)||null;
   if(!focusedLeg)LG_ROUTE_KEY=null;
+  const lgGraphModel=makeLogisticsGraph(legs,networkRoles);
+  const focusedGraphNode=lgGraphModel.nodes.find(n=>n.key===LG_GRAPH_NODE_KEY);
+  if(!focusedGraphNode)LG_GRAPH_NODE_KEY=null;
+  const nodeSourceRows=focusedGraphNode?focusedGraphNode.legs.flatMap(l=>l.rows.flatMap(s=>s.rows||[s])):[];
   const sourceRows=focusedLeg?focusedLeg.rows.flatMap(step=>step.rows||[step]):[];
   const html=`
   <div class="sub">Показатели, обзор, графики и реестр ниже — один охват: текущие общие фильтры + контур + выбранные виды транспорта${selNode?' + цепочка узла':''}. Только загруженная детализация, не агрегат всей схемы.</div>
@@ -4360,7 +4366,7 @@ function tabLG(){
     <div class="card w">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px">
         <div>
-          <h3>Логистическая цепочка по бизнес-эшелонам</h3>
+          <h3>Интерактивная логистическая сеть</h3>
           <div class="sub" style="margin-bottom:0">Выберите контур и транспорт, затем объект или конкретный маршрут. Стоимость перевозок отделена от закупки, производства и stock. Объёмы плеч — оборот, не уникальная отгрузка.</div>
         </div>
         <div class="seg">
@@ -4383,7 +4389,8 @@ function tabLG(){
         (${nf(chainNodeCount)} ${plural(chainNodeCount,['объект','объекта','объектов'])}, ${nf(dispFlowLegs.length)} ${plural(dispFlowLegs.length,['плечо','плеча','плеч'])})
         — маршруты выше и ниже по потоку, а не только ближайшие соседи. Показатели учитывают текущий контур и транспорт внутри показанной цепочки заказов.
         <a id="lgChainClear" class="tbar-link">снять выделение</a></div>`:''}
-      ${logisticsBusinessHTML(legs,networkRoles,contextOrders)}
+      <div id="lgInteractiveGraph"></div>
+      <details><summary>Обзор объектов и итогов (дополнительно)</summary>${logisticsBusinessHTML(legs,networkRoles,contextOrders)}</details>
       <details id="lgTechnical"><summary>Техническая сеть маршрутов (дополнительно)</summary>
       <div class="flow-tools" role="group" aria-label="Вид графа потоков">
         <button class="btn" id="lgZoomFit" title="Показать всю сеть: сбросить масштаб и снять выделение узла">⤢ Вся цепочка</button>
@@ -4394,6 +4401,7 @@ function tabLG(){
     </div>
     <div class="card w"><h3>Маршруты: объём и стоимость перевозки</h3><div class="sub">Одно плечо = откуда × куда × вид транспорта. Материалы перечислены в строке; объём — суммарный оборот по ним. Клик «Операции» открывает исходные строки. Затраты плеч складываются в KPI логистики; вход и выход объектов повторно не прибавляются.</div><div id="l6"></div></div>
     ${focusedLeg?`<div class="card w" id="lgRouteDetail"><h3>${esc(focusedLeg.fr||'Не указано')} → ${esc(focusedLeg.to||'Не указано')} · ${esc(focusedLeg.tm||'—')}</h3><p>Оборот: ${nf(focusedLeg.v,2)} т · затраты: ${nf(focusedLeg.c,2)} ₽ · физических шагов: ${focusedLeg.rows.length} · исходных строк ресурсов: ${sourceRows.length}</p><p class="sub">Объём мультиресурсного шага учитывается один раз (максимум по строкам), затраты ресурсов суммируются. В таблице ниже исходные объёмы строк могут повторяться.</p><button class="btn" id="lgRouteClose">Закрыть детализацию маршрута</button><div id="lgRouteRows"></div></div>`:''}
+    ${focusedGraphNode?`<div class="card w" id="lgNodeDetail"><h3>Исходные операции объекта: ${esc(focusedGraphNode.title)}</h3><p class="sub">Входящие и исходящие плечи; объёмы не являются балансом. Исходные ресурсные строки могут повторять объём физического шага.</p><button class="btn" id="lgNodeClose">Закрыть детализацию объекта</button><div id="lgNodeRows"></div></div>`:''}
     <div class="card"><h3>Затраты по виду транспорта</h3><div class="sub">${cost>0?'Клик — фильтр по виду':'Тарифы не проставлены — показан объём, т (клик — фильтр по виду)'}</div><canvas id="l1"></canvas></div>
     <div class="card"><h3>Класс операции перемещения</h3><div class="sub">Транспорт, внутризаводское, терминал, условие поставки${cost>0?'':' · по объёму, т'}</div><canvas id="l2"></canvas></div>
     <div class="card"><h3>${cost>0?'Крупнейшие затраты на плечах':'Крупнейшие плечи по обороту'}</h3><div class="sub">${cost>0?'Клик — исходные операции маршрута':'Тарифы не проставлены — показан топ плеч по объёму, т'}</div><canvas id="l4"></canvas></div>
@@ -4480,9 +4488,23 @@ function tabLG(){
       render();
     };
     document.querySelectorAll('.lg-business-node').forEach(b=>b.onclick=()=>onNodeClick(b.dataset.lgNode));
-    const routeClose=$('#lgRouteClose');if(routeClose)routeClose.onclick=()=>{LG_ROUTE_KEY=null;render()};
+    InplanGraph.mount($('#lgInteractiveGraph'),lgGraphModel,{
+      stateKey:'logistics',selectedKey:LG_GRAPH_NODE_KEY||LG_ROUTE_KEY,
+      describe:e=>describeLogisticsGraph(e),
+      onNode:n=>{LG_GRAPH_NODE_KEY=n.key;LG_ROUTE_KEY=null;render()},
+      onEdge:e=>{LG_GRAPH_NODE_KEY=null;LG_ROUTE_KEY=e.key;render()},
+      onClear:()=>{LG_GRAPH_NODE_KEY=null;LG_ROUTE_KEY=null;render()}
+    });
+    if($('#lgNodeClose'))$('#lgNodeClose').onclick=()=>{LG_GRAPH_NODE_KEY=null;render()};
+    if(focusedGraphNode)dtable('#lgNodeRows',[
+      {k:'o',t:'Заказ',num:1,flt:1},{k:'oid',t:'ID операции',left:1,flt:1},{k:'pr',t:'Материал',left:1,flt:1},
+      {k:'p',t:'Период',f:v=>periodLabel(v),flt:1},{k:'fr',t:'Откуда',left:1,flt:1},{k:'to',t:'Куда',left:1,flt:1},
+      {k:'tm',t:'Транспорт',left:1,flt:1},{k:'rs',t:'Ресурс',left:1,flt:1},{k:'v',t:'Объём строки, т',num:1,f:v=>nf(v,2)},
+      {k:'cost',t:'Затраты, ₽',num:1,f:v=>nf(v,2)}
+    ],nodeSourceRows,{key:'lg_node_rows',sort:'o',dir:'asc',h:320,pg:100,csv:1,name:'node_operations'});
+    const routeClose=$('#lgRouteClose');if(routeClose)routeClose.onclick=()=>{LG_ROUTE_KEY=null;LG_GRAPH_NODE_KEY=null;render()};
     const registry=$('#l6');if(registry)registry.addEventListener('click',e=>{
-      const button=e.target.closest('[data-lg-route]');if(button){LG_ROUTE_KEY=button.dataset.lgRoute;render()}
+      const button=e.target.closest('[data-lg-route]');if(button){LG_GRAPH_NODE_KEY=null;LG_ROUTE_KEY=button.dataset.lgRoute;render()}
     });
     if(focusedLeg)dtable('#lgRouteRows',[
       {k:'o',t:'Заказ',num:1,flt:1},{k:'oid',t:'ID операции',left:1,flt:1},{k:'pr',t:'Материал',left:1,flt:1},
@@ -4509,7 +4531,7 @@ function tabLG(){
 
     const legsTop = hasCost ? legs.slice().sort((a,b)=>b.c-a.c) : legs;
     drawSafe(()=>chH('#l4',H('#l4',260,0.55),legsTop.slice(0,9).map(l=>({k:l.fr+' → '+l.to,v:hasCost?l.c:l.v,tm:l.tm,routeKey:l.k,c:CH.d1,
-      tip:`<b>${l.fr} → ${l.to}</b><br>${l.tm} · ${nf(l.v)} т<br>Продукты: ${l.prods.join(', ')||'—'}<br>Затраты: ${bn(l.c)}<br>Расчётная ставка: ${Number.isFinite(l.rate)?nf(l.rate,2)+' ₽/т':'нет оценённого объёма'}`})),hasCost?bn:fmtTons,it=>{LG_ROUTE_KEY=it.routeKey;render()}));
+      tip:`<b>${l.fr} → ${l.to}</b><br>${l.tm} · ${nf(l.v)} т<br>Продукты: ${l.prods.join(', ')||'—'}<br>Затраты: ${bn(l.c)}<br>Расчётная ставка: ${Number.isFinite(l.rate)?nf(l.rate,2)+' ₽/т':'нет оценённого объёма'}`})),hasCost?bn:fmtTons,it=>{LG_GRAPH_NODE_KEY=null;LG_ROUTE_KEY=it.routeKey;render()}));
 
     const rm=byM.filter(m=>m.rate>1).sort((a,b)=>b.rate-a.rate);
     drawSafe(()=>{
@@ -6892,6 +6914,58 @@ function drawModeResourceChain(g, ops, ord, isLogistics=false){
   bind(c);
 }
 
+// Адаптеры графа содержат только реальные операции и связи, не создают
+// виртуальных поставок к клиенту. Выбор привязан к исходным строкам.
+function makeOrderGraph(ops,ord,mode){
+  const active=treeActiveOps(ops),bom=mode==='bom',m=bom?InplanChain.hierarchy(active):InplanChain.network(active);
+  if(bom){
+    const nodes=m.nodes.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
+      search:[n.oid,n.pr,n.fr,n.to,n.pl,n.vd].join(' '),metric:n.group?'Затраты включают потомков':n.v?nf(n.v,2)+' т · объём шага':'Без объёма',
+      details:[n.group?'Структурный узел по ID, не отдельная поставка; вложенные затраты повторно не складываются.':`Объём шага: ${nf(n.v,2)} т`,
+        `Затраты: ${nf(n.cost,2)} ₽`,n.rc?`Потребление ресурсов: ${nf(n.rc,2)} (ед. источника)`:'',n.oid?'ID операции: '+n.oid:'',`Исходных строк: ${n.rows.length}`].filter(Boolean)}));
+    const byKey=new Map(nodes.map(n=>[n.key,n]));
+    return {bom:true,nodes,edges:m.edges.map((e,i)=>({key:'BOM_EDGE:'+i,from:e.to,to:e.from,sourceKey:e.from,
+      label:'Вложенный состав',details:['Вложенность по ID, не физическая перевозка.','Нажмите, чтобы показать исходные строки вложенной операции.'],rows:byKey.get(e.from)?.rows||[]}))};
+  }
+  const nodes=m.nodes.map(n=>{
+    const types=[...new Set(n.local.map(s=>InplanChain.LABELS[s.type]||s.type))];if(ord.loc&&n.loc===ord.loc)types.push('Локация спроса');const role=types.join(' · ')||'Транзит / приёмка';
+    return {...n,role,search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
+      details:[`Локальные затраты без перевозок: ${nf(n.cost,2)} ₽`,...n.local.map(s=>`${InplanChain.LABELS[s.type]||s.type} · ${s.pr||'Материал не указан'} · ${nf(s.v,2)} т · ${nf(s.cost,2)} ₽${s.rc?' · ресурсы '+nf(s.rc,2):''}`),`Исходных строк: ${n.rows.length}`]};
+  });
+  const byKey=new Map(m.nodes.map(n=>[n.key,n]));
+  return {nodes,edges:m.edges.map(e=>({...e,label:[e.tm||'Перемещение',e.pr].filter(Boolean).join(' · '),
+    title:(byKey.get(e.from)?.title||'—')+' → '+(byKey.get(e.to)?.title||'—'),
+    details:[`Материал: ${e.pr||'не указан'}`,`Транспорт: ${e.tm||'не указан'}`,`Оборот: ${nf(e.v,2)} т`,`Затраты: ${nf(e.cost,2)} ₽`,`Исходных строк: ${e.rows.length}`]}))};
+}
+function makeLogisticsGraph(legs,roles){
+  const nodes=new Map(),edges=[];
+  const get=(loc,leg,side)=>{
+    const key=loc?'LG_SITE:'+JSON.stringify(loc):'LG_MISSING:'+JSON.stringify([leg.k,side]);
+    if(!nodes.has(key)){
+      const labels=[];for(const [set,label] of [['suppliers','Закупка'],['plants','Производство'],['warehouses','Запас'],['demand','Спрос']])if(roles[set].has(loc))labels.push(label);
+      nodes.set(key,{key,title:loc||'Локация не указана',role:labels.join(' · ')||'Транзит / роль не подтверждена',loc,legs:[],incoming:0,outgoing:0,inCost:0,outCost:0,materials:new Set()});
+    }return nodes.get(key);
+  };
+  legs.forEach(l=>{const from=get(l.fr,l,'from'),to=get(l.to,l,'to');
+    from.outgoing+=l.v;from.outCost+=l.c;to.incoming+=l.v;to.inCost+=l.c;
+    from.legs.push(l);if(from!==to)to.legs.push(l);
+    l.prods.forEach(p=>{from.materials.add(p);to.materials.add(p)});
+    // Исходное плечо хранится одной ссылкой; подробный текст/ресурсные строки
+    // материализуются только при выборе, не для сотен тысяч маршрутов.
+    edges.push({key:l.k,from:from.key,to:to.key,tm:l.tm,label:l.tm||'Транспорт не указан',v:l.v,cost:l.c,leg:l});
+  });
+  return {nodes:[...nodes.values()].map(n=>({...n,search:[...n.materials].join(' '),cost:n.inCost+n.outCost,
+    metric:[n.incoming?`Вход ${nf(n.incoming,2)} т`:'',n.outgoing?`выход ${nf(n.outgoing,2)} т`:''].filter(Boolean).join(' · ')||'Без объёма',costMetric:[n.inCost?`Вход ${nf(n.inCost,2)} ₽`:'',n.outCost?`выход ${nf(n.outCost,2)} ₽`:''].filter(Boolean).join(' · ')||'Затраты не оценены / отсутствуют'})),edges};
+}
+function describeLogisticsGraph(item){
+  if(item.leg){const l=item.leg;return {title:(l.fr||'Отправитель не указан')+' → '+(l.to||'Получатель не указан'),
+    details:[`Транспорт: ${l.tm||'не указан'}`,`Материалы: ${l.prods.join(', ')||'не указаны'}`,`Оборот: ${nf(l.v,2)} т`,
+      `Затраты: ${nf(l.c,2)} ₽`,...(l.rc?[`Потребление ресурсов: ${nf(l.rc,2)} (ед. источника)`]:[]),`Физических шагов: ${l.rows.length} · исходных строк: ${S(l.rows,s=>(s.rows||[s]).length)}`]};}
+  return {title:item.title,details:[`Входящий оборот: ${nf(item.incoming,2)} т · исходящий: ${nf(item.outgoing,2)} т`,
+    `Затраты входящих плеч: ${nf(item.inCost,2)} ₽ · исходящих: ${nf(item.outCost,2)} ₽`,
+    `Материалы: ${[...item.materials].join(', ')||'не указаны'}`,...(S(item.legs,l=>l.rc)?[`Потребление ресурсов плеч: ${nf(S(item.legs,l=>l.rc),2)} (ед. источника)`]:[]),`Плеч с объектом: ${item.legs.length}. Это не материальный баланс.`]};
+}
+
 // Бизнес-обзор отделён от технической сети: роль не является временной зависимостью.
 let CHAIN_BOM_OPEN=new Set(),CHAIN_BOM_QUERY='',CHAIN_BOM_PAGE=0;
 const CHAIN_GROUPS_OPEN=new Set();
@@ -7165,7 +7239,7 @@ function tabTREE(){
       <button class="chip ${TREE_OP_TYPE_FILTER==='procurement'?'on':''}" id="fltOpPc"><i style="background:${CH.d4}"></i>Закупки (${cPc})</button>
       ${cSt>0?`<button class="chip ${TREE_OP_TYPE_FILTER==='stock'?'on':''}" id="fltOpSt"><i style="background:${CH.d6}"></i>Запас, stock (${cSt})</button>`:''}
     </div>`:''}
-    ${TREE_VIEW_MODE==='stages'?businessChainHTML(curOpsAll,curOrd):TREE_VIEW_MODE==='bom'?businessBOMHTML(curOpsAll,curOrd):TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length>60?businessLanesHTML(curOpsAll):''}
+    ${TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'?`<div class="chain-order-total"><b>${curOrd.sal?`Отгрузка по заказу: ${nf(curOrd.sal,2)} т`: 'Отгрузка по заказу не запланирована'} · ${esc(curOrd.prod||'—')}</b><span>Клиент: ${esc(curOrd.cl||'не указан')} · локация спроса: ${esc(curOrd.loc||'не указана')} · себестоимость: ${nf(curOrd.cost,2)} ₽. Это итог заказа, не сумма оборотов плеч.</span></div><div id="chainInteractiveGraph"></div><details><summary>Табличный обзор и поиск (дополнительно)</summary>${TREE_VIEW_MODE==='stages'?businessChainHTML(curOpsAll,curOrd):businessBOMHTML(curOpsAll,curOrd)}</details>`:TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length>60?businessLanesHTML(curOpsAll):''}
     ${TREE_VIEW_MODE==='stages'?'<details id="chainTechnical"><summary>Техническая схема маршрутов (дополнительно)</summary>':''}
     <div class="chart-xscroll" ${TREE_VIEW_MODE==='bom'||(TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length>60)?'hidden':''}><canvas id="treeCanvas" height="480"></canvas></div>
     ${TREE_VIEW_MODE==='stages'?'</details>':''}
@@ -7218,6 +7292,16 @@ function tabTREE(){
     }
 
     bindBusinessChain();
+    if(TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'){
+      const interactive=makeOrderGraph(curOpsAll,curOrd,TREE_VIEW_MODE);
+      InplanGraph.mount($('#chainInteractiveGraph'),interactive,{
+        stateKey:'order:'+curOrd.id+':'+TREE_VIEW_MODE+':'+TREE_OP_TYPE_FILTER,
+        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',
+        onNode:n=>{TREE_FOCUSED_KEY=n.key;render()},
+        onEdge:e=>{TREE_FOCUSED_KEY=e.sourceKey||e.key;render()},
+        onClear:()=>{TREE_FOCUSED_KEY=null;render()}
+      });
+    }
     $('#treeOrderSelect').onchange=e=>{CHAIN_BOM_PAGE=0;CHAIN_BOM_OPEN.clear();CHAIN_BOM_QUERY='';CHAIN_GROUPS_OPEN.clear();SELECTED_ORDER_ID=+e.target.value;TREE_FOCUSED_KEY=null;render()};
     if($('#treeResetFocus'))$('#treeResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};
     if($('#tblResetFocus'))$('#tblResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};
