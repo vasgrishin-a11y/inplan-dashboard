@@ -53,8 +53,10 @@
     if(edge)edges.add(edge.key);
     return {nodes,edges};
   }
-  function project(model,state){
-    const rank=levels(model),buckets=new Map(),mapping=new Map(),nodes=[];
+  function project(model,state,options={}){
+    // Classic order view groups by observed business role, not by an inferred
+    // recipe or a fabricated customer-to-supplier relationship.
+    const rank=options.classicStages?new Map(model.nodes.map(n=>[n.key,n.classicLevel??2])):levels(model),buckets=new Map(),mapping=new Map(),nodes=[];
     const path=state.chainOnly&&state.selected?lineage(model,state.selected):null;
     const active=path&&path.nodes.size?model.nodes.filter(n=>path.nodes.has(n.key)):model.nodes;
     let maxRank=0;active.forEach(n=>{maxRank=Math.max(maxRank,rank.get(n.key)||0)});
@@ -146,17 +148,21 @@
   }
   function layout(model,options={}){
     const cols=new Map();model.nodes.forEach(n=>{if(!cols.has(n.level))cols.set(n.level,[]);cols.get(n.level).push(n)});
+    // The customer is context only, never an endpoint of a physical edge.
+    if(options.classicStages&&!cols.has(0))cols.set(0,[]);
     const pairs=new Map();model.edges.forEach(e=>{const k=JSON.stringify([e.from,e.to]);if(!pairs.has(k))pairs.set(k,[]);pairs.get(k).push(e)});
     let parallel=1;pairs.forEach(es=>{parallel=Math.max(parallel,es.length);es.forEach((e,i)=>e.lane=i-(es.length-1)/2)});
-    const row=Math.max(148,parallel*30+100),nodeW=230,nodeH=108,columnW=options.decomposition?350:480;
+    const row=options.classicStages?Math.max(112,parallel*30+78):Math.max(148,parallel*30+100),nodeW=options.classicStages?220:230,nodeH=options.classicStages?80:108,columnW=options.classicStages?355:options.decomposition?350:480;
     const result=model.nodes.map(n=>({...n})),byKey=new Map(result.map(n=>[n.key,n]));
-    let maxRows=1;[...cols].sort((a,b)=>a[0]-b[0]).forEach(([rank,list],ci)=>{maxRows=Math.max(maxRows,list.length);if(options.decomposition)list.sort((a,b)=>(a.stageOrder??99)-(b.stageOrder??99));list.forEach((n,i)=>Object.assign(byKey.get(n.key),{x:40+(options.reverseLayout?cols.size-1-ci:ci)*columnW,y:80+i*row,w:nodeW,h:nodeH}))});
-    return {...model,nodes:result,edges:model.edges.map(e=>({...e,source:byKey.get(e.from),target:byKey.get(e.to)})),width:Math.max(340,80+(cols.size-1)*columnW+nodeW),height:Math.max(280,150+(maxRows-1)*row+nodeH),columns:[...cols].sort((a,b)=>a[0]-b[0]).map(([level,list],i)=>({x:40+(options.reverseLayout?cols.size-1-i:i)*columnW,title:options.decomposition?(['Клиент / заказ','Бизнес-эшелоны','Объекты и маршруты','Операции'][i]||'Состав'):options.bom?(i?'Вложенные операции':'Состав операций'):[...new Set(list.map(n=>n.role).filter(Boolean))].join(' / ')||'Объекты'}))};
+    const ordered=[...cols].sort((a,b)=>a[0]-b[0]);let maxHeight=280;
+    ordered.forEach(([rank,list],ci)=>{if(options.decomposition)list.sort((a,b)=>(a.stageOrder??99)-(b.stageOrder??99));list.forEach((n,i)=>{const y=80+i*row+(options.classicStages&&rank===0?112:0);Object.assign(byKey.get(n.key),{x:40+(options.reverseLayout?cols.size-1-ci:ci)*columnW,y,w:nodeW,h:nodeH});maxHeight=Math.max(maxHeight,y+nodeH+70)})});
+    const classicTitles=['Клиент и отгрузка','Выпуск / запасы','Другие объекты','Поставщики / закупка'];
+    return {...model,nodes:result,edges:model.edges.map(e=>({...e,source:byKey.get(e.from),target:byKey.get(e.to)})),width:Math.max(340,80+(cols.size-1)*columnW+nodeW),height:maxHeight,columns:ordered.map(([level,list],i)=>({x:40+(options.reverseLayout?cols.size-1-i:i)*columnW,title:options.classicStages?(classicTitles[level]||'Объекты'):options.decomposition?(['Клиент / заказ','Бизнес-эшелоны','Объекты и маршруты','Операции'][i]||'Состав'):options.bom?(i?'Вложенные операции':'Состав операций'):[...new Set(list.map(n=>n.role).filter(Boolean))].join(' / ')||'Объекты'}))};
   }
   function mount(host,model,options={}){
     if(!host)return;
     const state=stateFor(options.stateKey||host.id),width=()=>host.clientWidth||1100,height=options.bom||options.decomposition?720:540;
-    const originalNodes=new Map(model.nodes.map(n=>[n.key,n])),originalEdges=new Map(model.edges.map(e=>[e.key,e]));
+    const orderContext=options.orderContext||{},originalNodes=new Map(model.nodes.map(n=>[n.key,n])),originalEdges=new Map(model.edges.map(e=>[e.key,e]));
     if(options.metric)state.metric=options.metric;
     if(Object.prototype.hasOwnProperty.call(options,'selectedKey'))state.selected=options.selectedKey||null;
     if(state.selected&&!originalNodes.has(state.selected)&&!originalEdges.has(state.selected))state.selected=null;
@@ -175,7 +181,7 @@
       if(edge)options.onEdge?.(edge);else if(node)options.onNode?.(node);
     }
     function draw(){
-      view=layout(bundleParallel(model.bom?projectBom(model,state):project(model,state),state),options);
+      view=layout(bundleParallel(model.bom?projectBom(model,state):project(model,state,options),state),options);
       const path=state.selected?lineage(model,state.selected):null;
       const matches=state.query.trim()?model.nodes.filter(n=>[n.title,n.role,n.search,...(n.details||[])].join(' ').toLocaleLowerCase().includes(state.query.trim().toLocaleLowerCase())):[];
       const count=Math.max(1,Math.ceil(matches.length/40));state.page=Math.min(state.page,count-1);
@@ -185,11 +191,12 @@
         <button type="button" class="btn" data-gv-chain ${state.selected?'':'disabled'}>${state.chainOnly?'Вся сеть':'Цепочка выбранного'}</button><button type="button" class="btn" data-gv-clear>Сбросить выбор</button>
         <button type="button" class="btn" data-gv-collapse>Свернуть группы</button><button type="button" class="btn" data-gv-all title="Все узлы; параллельные маршруты раскрываются отдельно">Раскрыть все узлы</button>
         <label>${options.bom?'Найти ID / материал / объект':'Найти объект / материал'} <input type="search" data-gv-query value="${esc(state.query)}"></label><button type="button" class="btn" data-gv-find>Найти</button></div>
-        <div class="gv-status" aria-live="polite">${model.nodes.length} объектов / операций · ${model.edges.length} связей${model.nodes.length?'':' · нет данных для отображения'} · на схеме ${view.nodes.filter(n=>!n.group).length} объектов и ${view.nodes.filter(n=>n.group).length} групп. ${options.decomposition?'От клиента к группам операций: линии показывают состав, а не физический маршрут или материальный баланс.':options.bom?'Линии — вложенность состава, не физические поставки.':options.reverseLayout?'Схема от локации спроса к источникам; стрелки показывают фактическое направление перемещения. Роль объекта основана на данных операций.':'Стрелки — реальные перемещения. Эшелоны следуют направлениям, роли подписаны в узлах.'} ${view.edges.length>18?'Подписи стрелок доступны по наведению и выбору; для читаемости общей сети они скрыты. ':''}${options.bom?'':'Объём нескольких плеч не равен уникальной отгрузке. '}Колесо — масштаб, фон — перемещение, Enter — выбор.</div>
+        <div class="gv-status" aria-live="polite">${model.nodes.length} объектов / операций · ${model.edges.length} связей${model.nodes.length?'':' · нет данных для отображения'} · на схеме ${view.nodes.filter(n=>!n.group).length} объектов и ${view.nodes.filter(n=>n.group).length} групп. ${options.decomposition?'От клиента к группам операций: линии показывают состав, а не физический маршрут или материальный баланс.':options.bom?'Линии — вложенность состава, не физические поставки.':options.classicStages?'Клиент и отгрузка — сведения о заказе, без выдуманной связи с объектами. Группы показывают роли, а стрелки — только фактическое направление перемещения.':options.reverseLayout?'Схема от локации спроса к источникам; стрелки показывают фактическое направление перемещения. Роль объекта основана на данных операций.':'Стрелки — реальные перемещения. Эшелоны следуют направлениям, роли подписаны в узлах.'} ${view.edges.length>(options.classicStages?4:18)?'Подписи стрелок доступны по наведению и выбору; для читаемости общей сети они скрыты. ':''}${options.bom?'':'Объём нескольких плеч не равен уникальной отгрузке. '}Колесо — масштаб, фон — перемещение, Enter — выбор.</div>
         ${state.query?`<div class="gv-search" aria-live="polite">Найдено: ${matches.length} · страница ${state.page+1}/${count} ${results.map(n=>`<button type="button" class="btn" data-gv-result="${esc(n.key)}">${esc(n.title)}</button>`).join('')}<button type="button" class="btn" data-gv-prev ${state.page?'':'disabled'}>Предыдущие</button><button type="button" class="btn" data-gv-next ${state.page+1<count?'':'disabled'}>Следующие</button></div>`:''}
-        <svg class="gv-svg ${options.bom||options.decomposition?'gv-bom':''}" viewBox="0 0 ${width()} ${height}" role="group" aria-label="${esc(options.title||'Интерактивное дерево цепочки')}" tabindex="0">
+        <svg class="gv-svg ${options.classicStages?'gv-classic':''} ${options.bom||options.decomposition?'gv-bom':''}" viewBox="0 0 ${width()} ${height}" role="group" aria-label="${esc(options.title||'Интерактивное дерево цепочки')}" tabindex="0">
         <defs><marker id="${esc(host.id)}-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker></defs>
-        <g data-gv-world>${view.columns.map(c=>`<text x="${c.x}" y="34" class="gv-column">${esc(c.title.slice(0,60))}</text>`).join('')}
+        <g data-gv-world>${view.columns.map(c=>`<text x="${c.x}" y="34" class="gv-column">${esc(c.title.slice(0,60))}</text>${options.classicStages?`<line x1="${c.x+110}" x2="${c.x+110}" y1="48" y2="${view.height-24}" class="gv-column-guide"/>`:''}`).join('')}
+        ${options.classicStages?`<g class="gv-context"><title>${esc('Сведения о заказе, не физический объект и не маршрут')}</title><rect x="40" y="80" width="220" height="80" rx="4"/><rect class="gv-context-accent" x="44" y="84" width="5" height="72"/><foreignObject x="54" y="87" width="196" height="66"><div xmlns="http://www.w3.org/1999/xhtml" class="gv-card"><small>Клиент и отгрузка</small><strong>${esc(orderContext.product||'Материал не указан')}</strong><span>${esc(orderContext.customer||'Клиент не указан')} · ${esc(state.metric==='cost'?money(orderContext.cost):volume(orderContext.shipment))}</span></div></foreignObject></g>`:''}
         ${view.edges.map((e,i)=>{
           const a=e.source,b=e.target,same=a.x===b.x,back=b.x<a.x;
           const sy=a.y+a.h/2,ty=b.y+b.h/2,sx=a.x+a.w,tx=b.x;
@@ -199,9 +206,9 @@
           else if(back){const start=a.x,end=b.x+b.w,mid=(start+end)/2;d=`M ${start} ${sy} C ${mid} ${sy+(e.lane||0)*80}, ${mid} ${ty+(e.lane||0)*80}, ${end} ${ty}`;mx=mid}
           else{d=`M ${sx} ${sy} C ${(sx+tx)/2} ${sy+(e.lane||0)*80}, ${(sx+tx)/2} ${ty+(e.lane||0)*80}, ${tx} ${ty}`;mx=(sx+tx)/2}
           const lit=!path||e.originals.some(o=>path.edges.has(o.key)),label=e.originals.length>1?`${e.originals.length} маршрутов`:e.leg?[e.leg.tm||'Перемещение',...e.leg.prods.slice(0,2)].join(' · '):e.label||e.tm||e.pr||'Перемещение';
-          return `<g class="gv-edge ${lit?'':'gv-dim'} ${state.selected===e.key?'gv-selected':''}" data-gv-edge="${i}" tabindex="0" role="button" aria-label="${esc(label+' · '+edgeValue(e))}"><title>${esc(a.title+' → '+b.title+' · '+label+' · '+edgeValue(e))}</title><path class="gv-link" d="${d}" marker-end="url(#${esc(host.id)}-arrow)"/><path d="${d}" class="gv-hit"/>${(!options.bom&&!options.decomposition&&view.edges.length<=18)||state.selected===e.key?`<rect x="${mx-103}" y="${my-24}" width="206" height="44" rx="6" class="gv-edge-label"/><text x="${mx}" y="${my-6}" text-anchor="middle" class="gv-edge-text">${esc(label.slice(0,29))}</text><text x="${mx}" y="${my+12}" text-anchor="middle" class="gv-edge-value">${esc(edgeValue(e))}</text>`:''}</g>`;
+          return `<g class="gv-edge ${lit?'':'gv-dim'} ${state.selected===e.key?'gv-selected':''}" data-gv-edge="${i}" tabindex="0" role="button" aria-label="${esc(label+' · '+edgeValue(e))}"><title>${esc(a.title+' → '+b.title+' · '+label+' · '+edgeValue(e))}</title><path class="gv-link" d="${d}" marker-end="url(#${esc(host.id)}-arrow)"/><path d="${d}" class="gv-hit"/>${(!options.bom&&!options.decomposition&&view.edges.length<=(options.classicStages?4:18))||state.selected===e.key?`<rect x="${mx-(options.classicStages?60:103)}" y="${my-24}" width="${options.classicStages?120:206}" height="44" rx="6" class="gv-edge-label"/><text x="${mx}" y="${my-6}" text-anchor="middle" class="gv-edge-text">${esc(label.slice(0,options.classicStages?16:29))}</text><text x="${mx}" y="${my+12}" text-anchor="middle" class="gv-edge-value">${esc(edgeValue(e))}</text>`:''}</g>`;
         }).join('')}
-        ${view.nodes.map((n,i)=>`<g data-gv-node="${i}" tabindex="0" role="button" aria-label="${esc(n.title+(n.group?' · раскрыть группу':''))}" class="gv-node ${n.stage?'gv-stage-'+esc(n.stage):''} ${n.group?'gv-group':''} ${state.selected===n.key?'gv-selected':''} ${path&&!n.members.some(k=>path.nodes.has(k))?'gv-dim':''}"><title>${esc([n.title,n.role,n.metric,...(n.details||[])].filter(Boolean).join('\n'))}</title><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="9"/><foreignObject x="${n.x+10}" y="${n.y+8}" width="${n.w-20}" height="${n.h-16}"><div xmlns="http://www.w3.org/1999/xhtml" class="gv-card"><small>${esc(n.role||'Объект')}</small><strong>${esc(n.title)}</strong><span>${esc(n.group?'Раскрыть '+n.members.length+' объектов'+(n.internalEdges?' · внутри '+n.internalEdges+' связей':''):nodeValue(n))}</span></div></foreignObject></g>`).join('')}</g></svg>
+        ${view.nodes.map((n,i)=>`<g data-gv-node="${i}" tabindex="0" role="button" aria-label="${esc(n.title+(n.group?' · раскрыть группу':''))}" class="gv-node ${n.stage?'gv-stage-'+esc(n.stage):''} ${n.group?'gv-group':''} ${state.selected===n.key?'gv-selected':''} ${path&&!n.members.some(k=>path.nodes.has(k))?'gv-dim':''}"><title>${esc([n.title,n.role,n.metric,...(n.details||[])].filter(Boolean).join('\n'))}</title><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${options.classicStages?4:9}"/>${options.classicStages?`<rect class="gv-node-accent" x="${n.x+4}" y="${n.y+4}" width="5" height="${n.h-8}"/>`:''}<foreignObject x="${n.x+10}" y="${n.y+8}" width="${n.w-20}" height="${n.h-16}"><div xmlns="http://www.w3.org/1999/xhtml" class="gv-card"><small>${esc(n.role||'Объект')}</small><strong>${esc(n.title)}</strong><span>${esc(n.group?'Раскрыть '+n.members.length+' объектов'+(n.internalEdges?' · внутри '+n.internalEdges+' связей':''):nodeValue(n))}</span></div></foreignObject></g>`).join('')}</g></svg>
         <div class="gv-detail" aria-live="polite"></div>`;
       svg=host.querySelector('svg');world=host.querySelector('[data-gv-world]');
       if(!state.camera)fit(model.nodes.length>25);else setTransform();

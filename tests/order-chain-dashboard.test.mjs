@@ -480,3 +480,20 @@ test('табличное дерево сохраняет выбор исходн
  assert.equal(a.d.querySelectorAll('#chainInteractiveGraph [data-gv-edge]').length,2);
  assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
+
+test('старый вид от 1 декабря: клиент отдельно, реальные объекты и стрелки выбираются',async t=>{
+ const a=await app(t);await a.go('tree');let host=a.d.getElementById('chainInteractiveGraph');
+ assert.ok(host.querySelector('svg.gv-classic'));assert.equal(host.querySelectorAll('.gv-context').length,1);
+ assert.match(host.querySelector('.gv-context').textContent,/Тестовый клиент/);
+ assert.match(host.querySelector('.gv-context').textContent,/210 т/);
+ assert.equal(host.querySelectorAll('[data-gv-node]').length,3);assert.equal(host.querySelectorAll('[data-gv-edge]').length,2);
+ assert.match(host.textContent,/Клиент и отгрузка/);assert.match(host.textContent,/Поставщики \/ закупка/);
+ assert.match(host.textContent,/без выдуманной связи/);assert.match(host.textContent,/фактическое направление/);
+ const e=[...host.querySelectorAll('[data-gv-edge]')].find(el=>el.textContent.includes('Truck'));e.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
+ assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,2);
+ host=a.d.getElementById('chainInteractiveGraph');host.querySelector('[data-gv-metric="cost"]').click();
+ assert.match(host.querySelector('.gv-context').textContent,/587.*790/);assert.match(a.d.querySelector('.stage-summary').textContent,/587/);
+ assert.match(a.d.getElementById('materialBalance').textContent,/недостаточно данных/);
+ await a.click('vmBOM');assert.ok(!a.d.querySelector('#chainInteractiveGraph svg.gv-classic'));assert.ok(a.d.querySelector('#chainInteractiveGraph svg.gv-bom'));
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
