@@ -1,24 +1,6 @@
-/* ─────────────────────────────────────────────────────────────────────────────
-   Регрессия: полнота операционных данных версии поднята в заметки ⚠.
-
-   Диагностика версии 3541 (2026-11-30): графики выглядели «неполными и
-   уродливыми» не из-за фильтров, а из-за дефектов самих данных, которые
-   дашборд показывал МОЛЧА:
-     • в данных нет операций production — вкладка «Производство» пустая;
-     • 54% операций — строки-заглушки (cost_rate ≤ 1) → cost = 0 в графиках;
-     • bom_num пуст во всех 29 034 строках — «Рецепт или маршрут» всегда пуст;
-     • неизвестный operation_type молча отбрасывается T2.
-   Раньше ни один из этих дефектов не доходил до пользователя.
-
-   Тест вызывает CHX.loadVersionAgg напрямую с моком ClickHouse и проверяет:
-   1. дефектные данные порождают конкретные заметки (типы, заглушки, bom_num);
-   2. неизвестный operation_type не теряется молча;
-   3. чистые данные не порождают ложных заметок;
-   4. пустой набор операций не роняет агрегат и не шумит;
-   5. заметки складываются в значок ⚠ с заголовком и эффектом.
-
-   Запуск:  npm test
-   ───────────────────────────────────────────────────────────────────────────── */
+/* Проверки операционных заметок загрузчика. Закупочно-логистическая схема
+   может не содержать production и bom_num — это не дефект. Предупреждения
+   нужны при неизвестном типе, тарифах-заглушках и пустых рецептах производства. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -145,10 +127,11 @@ async function runAgg(ctx, scenario) {
   assert.equal(log.missed, undefined,
     'все запросы агрегата обработаны моком, незамаршрутизированы: ' +
     JSON.stringify((log.missed || []).map((s) => s.slice(0, 120))));
+  ctx.lastSql=log;
   return agg;
 }
 
-test('дефектные данные подняты в заметки: нет production, заглушки, пустой bom_num', async (t) => {
+test('закупочно-логистическая цепочка допустима без production и рецептов; заглушки остаются предупреждением', async (t) => {
   const ctx = await loadApp();
   t.after(ctx.close);
 
@@ -163,18 +146,14 @@ test('дефектные данные подняты в заметки: нет p
     bom: [{ filled: 0, n: 29034 }],
   });
 
-  assert.ok(agg.notes.some((n) => /нет операций типа: production/.test(n)),
-    'отсутствие production сказано вслух: ' + agg.notes.join(' | '));
-  assert.ok(agg.notes.some((n) => /пустые вкладки: Производство/.test(n)),
-    'названа конкретная пустая вкладка');
+  assert.ok(!agg.notes.some(n=>/нет операций типа|пустые вкладки/.test(n)), 'необязательные типы не являются дефектом');
   assert.ok(agg.notes.some((n) => /тарифы-заглушки/.test(n)),
     'доля строк-заглушек сказана вслух: ' + agg.notes.join(' | '));
   assert.ok(agg.notes.some((n) => /затраты по ним в графиках равны нулю/.test(n)),
     'объяснён эффект для графиков');
-  assert.ok(agg.notes.some((n) => /bom_num пуст во всех строках/.test(n)),
-    'пустой рецепт сказан вслух: ' + agg.notes.join(' | '));
-  assert.ok(agg.notes.some((n) => /Рецепт или маршрут/.test(n)),
-    'названа колонка, которая будет пустой');
+  assert.ok(!agg.notes.some(n=>/bom_num пуст/.test(n)), 'для цепочки без производства рецепт не обязателен');
+  const sql=ctx.lastSql.find(s=>/`operation_type` AS t/.test(s));
+  assert.match(sql,/sum\(if\(abs\(toFloat64\(`cost_rate_of_operation`\)\) <= 1, 0,/, 'стоимость заглушек в сравнении версий обнуляется так же, как в build()');
 });
 
 test('неизвестный operation_type не теряется молча', async (t) => {
@@ -253,15 +232,22 @@ test('заметки дефектов складываются в значок �
   const notes = agg.notes.map((n) => 'data_public_1 → ' + n);
   const count = ctx.window.setLoadWarnings(notes);
 
-  assert.ok(count >= 3, 'каждый дефект — своя группировка: ' + count);
+  assert.ok(count >= 1, 'предупреждение о стоимостном покрытии показано: ' + count);
   const wrap = ctx.document.getElementById('warnWrap');
   assert.ok(wrap.classList.contains('on'), 'значок предупреждения показан');
   assert.equal(ctx.document.getElementById('warnN').textContent,
     String(count > 9 ? '9+' : count), 'счётчик предупреждений');
   const pop = ctx.document.getElementById('warnPop');
-  assert.match(pop.innerHTML, /нет операций типа: production/,
-    'заголовок заметки виден в панели');
-  assert.match(pop.innerHTML, /пустые вкладки: Производство/,
-    'эффект заметки виден в панели');
+  assert.match(pop.innerHTML, /тарифы-заглушки/, 'заголовок реального предупреждения');
+  assert.match(pop.innerHTML, /затраты по ним в графиках равны нулю/, 'эффект предупреждения');
+  assert.doesNotMatch(pop.innerHTML, /нет операций типа: production/, 'отсутствие производства не ошибка');
   assert.match(pop.innerHTML, /data_public_1/, 'версия-источник подписана');
+});
+
+
+test('пустой bom_num предупреждает при наличии производства', async t => {
+  const ctx=await loadApp();t.after(ctx.close);
+  const agg=await runAgg(ctx,{byOp:[{t:'production',c:500,v:48,n:5,stubN:0}],bom:[{filled:0,n:5}]});
+  assert.ok(agg.notes.some(n=>/bom_num пуст/.test(n)));
+  assert.ok(!agg.notes.some(n=>/нет операций типа/.test(n)));
 });

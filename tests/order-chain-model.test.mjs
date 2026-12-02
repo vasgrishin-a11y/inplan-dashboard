@@ -1,0 +1,112 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import '../assets/inplan-chain.js';
+const C = globalThis.InplanChain;
+
+import { fixture4073 } from './fixtures/order-4073.mjs';
+
+const move = (fr,to,extra={}) => ({o:1,p:0,type:'movement',pr:'X',fr,to,tm:'Truck',v:10,cost:100,...extra});
+
+test('4073: три реальных объекта, два плеча, все шесть строк и затраты без производства', () => {
+  const graph=C.network(fixture4073);
+  assert.deepEqual(graph.nodes.map(n=>n.loc).sort(), ['LI_FS_66413','LI_OT_Ekat','LI_PR1_PNOC']);
+  assert.equal(graph.edges.length,2);
+  const truck=graph.edges.find(e=>e.tm==='Truck');
+  assert.equal(truck.v,210); assert.equal(truck.cost,99750); assert.equal(truck.rows.length,2);
+  const rail=graph.edges.find(e=>e.tm==='Rail');
+  assert.equal(rail.cost,488040);
+  assert.equal(graph.nodes.reduce((s,n)=>s+n.cost,0)+graph.edges.reduce((s,e)=>s+e.cost,0),587790);
+  const all=new Set(graph.nodes.flatMap(n=>n.rows));
+  assert.equal(all.size,6);
+  assert.ok(graph.nodes.find(n=>n.loc==='LI_OT_Ekat').local.some(s=>s.type==='stock'&&s.v===202));
+  assert.ok(graph.nodes.find(n=>n.loc==='LI_FS_66413').local.some(s=>s.type==='stock'&&s.v===8));
+  assert.equal(graph.cyclic,false);
+});
+
+test('каждый тип операций работает сам по себе, включая нулевые затраты и пустые выборки', () => {
+  for (const type of C.TYPES) {
+    const ops=fixture4073.filter(r=>r.type===type),graph=C.network(ops);
+    assert.equal(new Set(graph.nodes.flatMap(n=>n.rows)).size,ops.length);
+    assert.equal(graph.nodes.length===0,ops.length===0);
+  }
+  assert.deepEqual(C.network([]),{nodes:[],edges:[],cyclic:false});
+});
+
+test('прямой путь не удаляется при наличии обходного; транспорт и материал не смешиваются', () => {
+  const graph=C.network([move('A','B'),move('B','C'),move('A','C'),move('A','C',{tm:'Rail'}),move('A','C',{pr:'Y'})]);
+  assert.equal(graph.edges.length,5);
+  assert.equal(graph.edges.reduce((s,e)=>s+e.v,0),50);
+});
+
+test('циклы, самоперемещения и неполные маршруты не теряются и не зависают', () => {
+  const graph=C.network([move('A','B'),move('B','A'),move('A','A'),move('A',''),move('','B')]);
+  assert.equal(graph.edges.length,5); assert.equal(graph.cyclic,true);
+  assert.equal(graph.nodes.filter(n=>!n.loc).length,2,'неизвестные концы не сшиваются в фиктивный хаб');
+  assert.ok(graph.nodes.every(n=>Number.isFinite(n.col)&&n.col<graph.nodes.length));
+});
+
+test('мультиресурсная операция: строки и затраты сохранены, объём не удвоен', () => {
+  const ops=[{...move('',''),oid:'A.2.B',type:'production',pl:'Site_with_under_scores',rs:'R1',v:20,cost:200},
+    {...move('',''),oid:'A.2.B',type:'production',pl:'Site_with_under_scores',rs:'R2',v:20,cost:300}];
+  const steps=C.steps(ops);
+  assert.equal(steps.length,1); assert.equal(steps[0].v,20);assert.equal(steps[0].cost,500);assert.equal(steps[0].rows.length,2);
+  const tree=C.hierarchy(ops);
+  assert.equal(tree.nodes.filter(n=>!n.group).length,1);
+  assert.equal(tree.nodes.find(n=>!n.group).cost,500);
+  assert.ok(tree.edges.length>0);
+});
+
+test('одинаковые ID разных операций/материалов не затираются; строки без ID не объединяются', () => {
+  const ops=[move('A','B',{oid:'A.1'}),move('A','B',{oid:'A.1',pr:'Y'}),
+    {...move('',''),oid:'A.1',type:'stock',pl:'B'},move('A','B'),move('A','B')];
+  assert.equal(C.steps(ops).length,5);
+  const tree=C.hierarchy(ops);
+  assert.equal(tree.nodes.filter(n=>!n.group).length,5);
+  assert.equal(new Set(tree.nodes.filter(n=>!n.group).flatMap(n=>n.rows)).size,5);
+});
+
+test('BOM при одинаковом dp=3 восстанавливает только структуру ID, не выдумывает маршрут или полную стоимость у каждого листа', () => {
+  const tree=C.hierarchy(fixture4073);
+  assert.equal(tree.nodes.filter(n=>!n.group).length,6);
+  assert.ok(tree.nodes.filter(n=>n.group).some(n=>n.oid==='A.2'));
+  assert.ok(tree.edges.length>=6);
+  assert.equal(tree.nodes.filter(n=>!n.group).reduce((s,n)=>s+n.cost,0),587790);
+  assert.ok(new Set(tree.nodes.map(n=>n.col)).size>1);
+});
+
+test('сворачивание мелких BOM-операций не смешивает типы/материалы и не теряет исходные строки', () => {
+  const ops=[move('X','Y',{oid:'A.1.B',cost:0,v:1}),move('X','Y',{oid:'A.1.C',cost:0,v:1}),
+    {...move('',''),oid:'A.1.D',type:'stock',pl:'Y',v:1,cost:0}];
+  const tree=C.hierarchy(ops,5,'vol',100);
+  const real=tree.nodes.filter(n=>!n.group);
+  assert.equal(real.length,2);assert.ok(real.some(n=>n.micro&&n.type==='movement'));
+  assert.equal(new Set(real.flatMap(n=>n.rows)).size,3);
+  assert.equal(real.reduce((s,n)=>s+n.v,0),3);
+});
+
+test('сверка финансов: нули остаются нулями, положительный и отрицательный остаток показаны отдельно', () => {
+  for (const residual of [0,100,-100]) {
+    const order={cost:587790+residual,rev:700000,mar:112210-residual};
+    const costs=C.costs(fixture4073,order);
+    assert.equal(costs.detail,587790);assert.equal(costs.residual,residual);assert.equal(costs.financeGap,0);
+    assert.equal(costs.byType.find(c=>c.type==='production').cost,0);
+    assert.equal(costs.byType.find(c=>c.type==='procurement').cost,0);
+  }
+  assert.equal(C.costs([],{cost:20,rev:50,mar:25}).financeGap,5);
+});
+
+test('роли определяются фактами, а не префиксами; межскладское плечо не объявляется производством', () => {
+  const roles=C.roles(fixture4073,[{loc:'LI_FS_66413'}]);
+  assert.equal(C.layer({fr:'LI_PR1_PNOC',to:'LI_OT_Ekat'},roles),'inbound');
+  assert.equal(C.layer({fr:'LI_OT_Ekat',to:'LI_FS_66413'},roles),'distrib');
+  assert.equal(C.layer({fr:'Plant_fake',to:'WH_fake'},roles),'other');
+  assert.equal(roles.plants.size,0);
+});
+
+test('ранжирование большой сети не требует копирования строк операций/ресурсов', () => {
+  const legs=Array.from({length:100000},(_,i)=>({fr:'S'+(i%500),to:'D'+(i%300)}));
+  const graph=C.routeLayout(legs);
+  assert.equal(graph.nodes.length,800);
+  assert.equal(graph.cyclic,false);
+  assert.ok(graph.nodes.every(n=>n.col===0||n.col===1));
+});

@@ -785,7 +785,8 @@ async function loadVersionAgg(db, gran){
   })().catch(err=>({ok:false, err}));
 
   const opsTask = chQuery(`SELECT ${q('operation_type')} AS t,
-      sum(toFloat64(abs(${q('cost_rate_of_operation')})) * toFloat64(${q('order_operation_volume')})) AS c,
+      sum(if(abs(toFloat64(${q('cost_rate_of_operation')})) <= 1, 0,
+        abs(toFloat64(${q('cost_rate_of_operation')})) * toFloat64(${q('order_operation_volume')}))) AS c,
       sum(toFloat64(${q('order_operation_volume')})) AS v, count() AS n,
       countIf(abs(toFloat64(${q('cost_rate_of_operation')})) <= 1) AS stubN
     FROM ${S_MD_OPS}
@@ -1013,15 +1014,12 @@ async function loadVersionAgg(db, gran){
     out.totals.byOp[r.t] = {c, v, n:num(r.n)};
   });
 
-  /* 8.2.1 полнота операционных данных — заметки для значка ⚠.
-     T2 молча отбрасывает неизвестные operation_type, а отсутствие типа в
-     данных оставляло вкладку пустой без объяснения: версия 3541 без
-     production выглядела «просто битой», а 54% строк-заглушек по тарифу —
-     «просто дешёвыми» (диагностика 2026-11-30). Раньше ни один из этих
-     дефектов не доходил до пользователя. */
+  /* 8.2.1 качество операционных данных — заметки для значка ⚠.
+     Неизвестный/пустой operation_type и тарифы-заглушки требуют пояснений.
+     Наличие всех четырёх известных типов НЕ обязательно: торговая цепочка
+     без production или сценарий без stock являются допустимыми. Пустой
+     bom_num проверяем как рецепт только при наличии производства. */
   const KNOWN_OP = Object.keys(T2);
-  const OP_TAB = {movement:'Логистика', production:'Производство',
-    procurement:'Закупки', stock:'Запасы'};
   const seenOp = new Set(ops.map(r=>String(r.t==null?'':r.t).toLowerCase()).filter(Boolean));
   if(ops.length && !seenOp.size){
     out.notes.push('operation_type пуст во всех строках — операции не попали в графики');
@@ -1030,10 +1028,6 @@ async function loadVersionAgg(db, gran){
     if(unknownOp.length)
       out.notes.push('неподдержанные типы операций: '+unknownOp.join(', ')+
         ' — их строки отброшены и не попали в графики');
-    const missingOp = KNOWN_OP.filter(t=>!seenOp.has(t));
-    if(missingOp.length)
-      out.notes.push('нет операций типа: '+missingOp.join(', ')+
-        ' — пустые вкладки: '+missingOp.map(t=>OP_TAB[t]||t).join(', '));
     if(ops.some(r=>!(r.t!=null && String(r.t).trim())))
       out.notes.push('часть операций без operation_type — эти строки не попали в графики');
   }
@@ -1042,7 +1036,7 @@ async function loadVersionAgg(db, gran){
   if(opRows>0 && stubRows*2>=opRows)
     out.notes.push('тарифы-заглушки: '+nf(stubRows)+' из '+nf(opRows)+' операций, '+
       Math.round(stubRows*100/opRows)+'% — затраты по ним в графиках равны нулю');
-  if(bomRes.ok && num(bomRes.n)>0 && !(num(bomRes.filled)>0))
+  if(ops.some(r=>String(r.t||'').trim().toLowerCase()==='production') && bomRes.ok && num(bomRes.n)>0 && !(num(bomRes.filled)>0))
     out.notes.push('bom_num пуст во всех строках — колонка «Рецепт или маршрут» будет пустой');
 
   /* 8.3 разрезы для тепловой карты сравнения */
