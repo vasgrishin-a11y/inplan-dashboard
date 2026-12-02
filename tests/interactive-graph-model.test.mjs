@@ -60,3 +60,25 @@ test('цепочка от локации спроса: зеркальная ра
  assert.ok(n.C.x<n.B.x&&n.B.x<n.A.x);assert.deepEqual(v.edges.map(e=>[e.source.key,e.target.key]),[['A','B'],['B','C']]);
  const normal=G.layout(p);assert.ok(normal.nodes.find(n=>n.key==='A').x<normal.nodes.find(n=>n.key==='C').x);
 });
+
+test('старые бизнес-колонки: реальная топология, циклы и направления не зависят от роли',()=>{
+ const m=graph(['clientSite','factory','other','supplier'],[['supplier','factory'],['factory','clientSite'],['factory','other'],['other','factory'],['other','other']]);
+ m.nodes.forEach((n,i)=>{n.classicLevel=[0,1,2,3][i]});
+ const p=G.project(m,state(),{classicStages:true}),v=G.layout(p,{classicStages:true});
+ const n=Object.fromEntries(v.nodes.map(x=>[x.key,x]));
+ assert.ok(n.clientSite.x<n.factory.x&&n.factory.x<n.other.x&&n.other.x<n.supplier.x);
+ assert.ok(n.clientSite.y>=192,'карточка клиента не перекрывает объект спроса');
+ assert.deepEqual(v.columns.map(c=>c.title),['Клиент и отгрузка','Выпуск / запасы','Другие объекты','Поставщики / закупка']);
+ assert.deepEqual(v.edges.map(e=>[e.source.key,e.target.key]),m.edges.map(e=>[e.from,e.to]));
+ assert.equal(v.edges.flatMap(e=>e.originals).length,5);
+});
+
+test('клиент показан отдельно даже без объекта спроса, группировка не теряет реальные маршруты',()=>{
+ const m=graph([...Array.from({length:30},(_,i)=>'S'+i),'target'],Array.from({length:30},(_,i)=>['S'+i,'target']));
+ m.nodes.forEach(n=>n.classicLevel=n.key==='target'?1:3);
+ const s=state(),p=G.project(m,s,{classicStages:true}),v=G.layout(p,{classicStages:true});
+ assert.equal(v.columns[0].title,'Клиент и отгрузка');assert.equal(v.mapping.size,31);
+ assert.equal(v.edges.flatMap(e=>e.originals).length,30);assert.ok(v.nodes.some(n=>n.group));
+ assert.ok(v.nodes.every(n=>n.x>v.columns[0].x));
+ s.force.add('S29');assert.ok(G.project(m,s,{classicStages:true}).nodes.some(n=>n.key==='S29'));
+});

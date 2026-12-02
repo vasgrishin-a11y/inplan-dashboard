@@ -6930,7 +6930,7 @@ function makeOrderGraph(ops,ord,mode){
   const nodes=m.nodes.map(n=>{
     const types=[...new Set(n.local.map(s=>InplanChain.LABELS[s.type]||s.type))];if(ord.loc&&n.loc===ord.loc)types.push('Локация спроса');const role=types.join(' · ')||'Транзит / приёмка';
     const localTypes=n.local,primary=localTypes.find(s=>s.type==='production'&&ord.prod&&s.pr===ord.prod)||localTypes.find(s=>s.type==='production')||localTypes.find(s=>s.type==='procurement')||localTypes.find(s=>s.type==='stock');
-    return {...n,role,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:chainCapacityInfo(n.rows,ord),search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
+    return {...n,role,classicLevel:ord.loc&&n.loc===ord.loc?0:primary&&stageOf(primary)==='finished'?1:primary&&stageOf(primary)==='stock'?1:primary&&stageOf(primary)==='supplier'?3:2,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:chainCapacityInfo(n.rows,ord),search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice().sort((a,b)=>Number(b.pr===ord.prod&&!!ord.prod)-Number(a.pr===ord.prod&&!!ord.prod)).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
       details:[`Локальные затраты без перевозок: ${nf(n.cost,2)} ₽`,...n.local.map(s=>`${InplanChain.LABELS[s.type]||s.type} · ${s.pr||'Материал не указан'} · ${nf(s.v,2)} т · ${nf(s.cost,2)} ₽${s.rc?' · ресурсы '+nf(s.rc,2):''}`),`Исходных строк: ${n.rows.length}`]};
   });
   const byKey=new Map(m.nodes.map(n=>[n.key,n]));
@@ -7235,7 +7235,7 @@ function tabTREE(){
         <h3>${TREE_VIEW_MODE==='prod_res'?'Цепочка производственных мощностей заказа №'+curOrd.id:TREE_VIEW_MODE==='log_res'?'Цепочка логистических мощностей заказа №'+curOrd.id:'Цепочка пополнения заказа №'+curOrd.id}</h3>
         <div class="sub" style="margin-bottom:0">${isCustomMode?`Сквозная визуализация загрузки мощностей от норматива. Клик по ресурсу фильтрует реестр мощностей внизу. Отбор узлов: ресурсы операций заказа + ограничения справочника того же вида, совпавшие с заказом по периоду, продуктам BOM и направлению (ограничения без масок подходят любому заказу). Критическими считаются загрузка ≥${Math.round(BN_UTIL*100)}% и блокировки const=0 — те же пороги, что во вкладке «Мощности», но там реестр всей схемы, а здесь только узлы заказа.`
           :(TREE_VIEW_MODE==='stages'
-          ?'Фактические объекты и перемещения по заказу: стрелки идут по данным маршрутов. Локация спроса отмечена на схеме, если присутствует в операциях; итог заказа показан отдельно, без выдуманной связи с клиентом.'
+          ?'Клиент, выпуск, другие объекты и закупка — в колонках по роли. Стрелки показывают только фактические маршруты; карточка клиента не означает подтверждённую связь с объектом.'
           :TREE_VIEW_MODE==='bom'?'Графическое дерево вложенности операций по ID. Цвет отражает тип операции, вложенность не доказывает рецептуру или физическую поставку. Клик открывает исходные строки.'
           :TREE_VIEW_MODE==='swimlanes'?'Операции по дорожкам объектов и маршрутов: клик по карточке открывает исходные строки. Расположение не означает хронологию.'
           :'Объёмы операций не складываются в объём отгрузки: одни и те же тонны могут проходить несколько шагов. Водопад использует только фактические статьи затрат и явно показывает расхождения с итогами заказа.')}</div>
@@ -7329,7 +7329,7 @@ function tabTREE(){
       const interactive=makeOrderGraph(curOpsAll,curOrd,TREE_VIEW_MODE);
       InplanGraph.mount($('#chainInteractiveGraph'),interactive,{
         stateKey:'order:'+curOrd.id+':'+TREE_VIEW_MODE+':'+TREE_OP_TYPE_FILTER,
-        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',reverseLayout:TREE_VIEW_MODE==='stages',metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
+        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',classicStages:TREE_VIEW_MODE==='stages',orderContext:{customer:curOrd.cl,product:curOrd.prod,shipment:curOrd.sal,cost:curOrd.cost},metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
         onNode:n=>{TREE_FOCUSED_KEY=n.key;render()},
         onAction:n=>{if(n.capacity){TREE_FOCUSED_KEY=n.capacity.rs;TREE_VIEW_MODE=n.capacity.isLogistics?'log_res':'prod_res';render()}},
         onEdge:e=>{TREE_FOCUSED_KEY=e.sourceKey||e.key;render()},
