@@ -44,10 +44,10 @@ async function app(t){
 test('4073: фактические маршруты интерактивны и связаны с реестром',async t=>{
   const a=await app(t);await a.go('tree');const model=a.json('treeGraphModel(DS.ops,DS.orders[0])');
   assert.equal(model.nodes.length,3);assert.equal(model.edges.length,2);
-  const host=a.d.getElementById('chainRouteGraph');assert.equal(host.querySelectorAll('[data-gv-node]').length,3);
+  const host=a.d.getElementById('chainInteractiveGraph');assert.equal(host.querySelectorAll('[data-gv-node]').length,3);
   const site=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat'));site.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
   assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,4);await a.click('treeResetFocus');
-  const edge=[...a.d.querySelectorAll('#chainRouteGraph [data-gv-edge]')].find(n=>n.textContent.includes('Truck'));edge.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
+  const edge=[...a.d.querySelectorAll('#chainInteractiveGraph [data-gv-edge]')].find(n=>n.textContent.includes('Truck'));edge.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
   assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,2);assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
@@ -140,14 +140,14 @@ test('мультиресурсное производство: объём не �
 
 test('ограничение на выбранном объекте ведёт в мощности логистики',async t=>{
  const a=await app(t);a.ev(`DS.capacity=[{rs:'TRUCK_LIMIT',rsName:'Лимит Truck',cat:'route',p:0,avail:0,load:210,free:0,util:1,isBlocked:true,isBottleneck:true,locFr:'LI_OT_Ekat',locTo:'LI_FS_66413',locFrList:['LI_OT_Ekat'],locToList:['LI_FS_66413'],prodList:['LI_DF'],unit:'т'}];DS.hasCap=true;`);
- await a.go('tree');const host=a.d.getElementById('chainInteractiveGraph');const card=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat → LI_FS_66413'));
+ await a.go('tree');const host=a.d.getElementById('chainInteractiveGraph');const card=[...host.querySelectorAll('[data-gv-edge]')].find(n=>n.textContent.includes('Truck'));
  card.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();assert.ok(a.d.querySelector('[data-gv-capacity]'));a.d.querySelector('[data-gv-capacity]').click();await a.tick();
  assert.equal(a.ev('TREE_VIEW_MODE'),'log_res');assert.equal(a.ev('TREE_FOCUSED_KEY'),'TRUCK_LIMIT');assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
-test('параллельные реальные маршруты сохранены и доступны отдельно',async t=>{
+test('параллельные реальные маршруты сохранены в основной сети',async t=>{
  const a=await app(t);a.ev("DS.ops.push({...DS.ops[3],oid:'A.3.A',tm:'Rail',v:1,cost:10});");await a.go('tree');
- const host=a.d.getElementById('chainRouteGraph');const labels=[...host.querySelectorAll('[data-gv-edge]')].map(e=>e.textContent);
+ const host=a.d.getElementById('chainInteractiveGraph');const labels=[...host.querySelectorAll('[data-gv-edge]')].map(e=>e.textContent);
  assert.ok(labels.some(x=>x.includes('Truck')));assert.ok(labels.filter(x=>x.includes('Rail')).length>=2);assert.equal(host.querySelectorAll('[data-gv-edge]').length,3);
  assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
@@ -172,13 +172,13 @@ test('сверка: расхождения до 1 ₽ не вызывают пр
 });
 
 
-test('бизнес-эшелоны без вымышленного завода; реальные плечи доступны отдельно',async t=>{
+test('бизнес-итоги без вымышленного завода; реальные плечи в основной сети',async t=>{
  const a=await app(t);await a.go('tree');const model=a.json('businessChainModel(DS.ops,DS.orders[0])');
  assert.deepEqual(model.columns.map(c=>c.id),['supplier','warehouse']);assert.equal(model.nodes.length,3);
  assert.equal(model.nodes.reduce((s,n)=>s+n.cost,0)+model.edges.reduce((s,e)=>s+e.cost,0),587790);
  assert.match(a.d.getElementById('materialBalance').textContent,/отгрузка: 210,00 т/);
  assert.doesNotMatch(a.d.querySelector('.stage-summary').textContent,/Производство готовой продукции/);
- assert.equal(a.d.querySelectorAll('#chainRouteGraph [data-gv-edge]').length,2);assert.equal(a.errors.length,0,a.errors.join('\n'));
+ assert.equal(a.d.querySelectorAll('#chainInteractiveGraph [data-gv-edge]').length,2);assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
 test('эшелоны: производство, смешанные роли, циклы и неизвестные локации не выдумывают материальный баланс',async t=>{
@@ -339,7 +339,7 @@ test('водопад и категориальные графики не рис�
 test('основная схема заказа: узлы и стрелки интерактивны, выбор связан с реестром',async t=>{
  const a=await app(t);await a.go('tree');
  const host=a.d.getElementById('chainInteractiveGraph');assert.ok(host.querySelector('svg'));
- assert.ok(host.querySelectorAll('[data-gv-node]').length>=6);assert.ok(host.querySelectorAll('[data-gv-edge]').length>=5);
+ assert.equal(host.querySelectorAll('[data-gv-node]').length,3);assert.equal(host.querySelectorAll('[data-gv-edge]').length,2);
  const node=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat'));
  assert.ok(node);node.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
  assert.match(a.d.querySelector('#chainInteractiveGraph .gv-detail').textContent,/LI_OT_Ekat/);
@@ -360,7 +360,7 @@ test('BOM графически показывает вложенность и п
  const a=await app(t);await a.go('tree');await a.click('vmBOM');
  const host=a.d.getElementById('chainInteractiveGraph');
  assert.ok(host.querySelectorAll('[data-gv-node]').length>=6);assert.ok(host.querySelectorAll('[data-gv-edge]').length>=6);
- assert.match(host.textContent,/группам операций/);assert.ok(a.d.querySelector('#chainBomHierarchyGraph svg'));
+ assert.match(host.textContent,/вложенность состава/);assert.ok(a.d.querySelector('#chainInteractiveGraph svg'));
  const input=host.querySelector('[data-gv-query]');input.value='A.2.B';host.querySelector('[data-gv-find]').click();
  const hit=[...host.querySelectorAll('[data-gv-result]')].find(b=>b.dataset.gvResult.startsWith('STEP:'));assert.ok(hit);hit.click();await a.tick();
  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,1);
@@ -402,7 +402,7 @@ test('большой BOM и сеть: группы раскрываются на
 });
 
 test('BOM: небольшое дерево можно свернуть и раскрыть, масштаб и клавиатурный выбор работают',async t=>{
- const a=await app(t);await a.go('tree');await a.click('vmBOM');const host=a.d.getElementById('chainBomHierarchyGraph');
+ const a=await app(t);await a.go('tree');await a.click('vmBOM');const host=a.d.getElementById('chainInteractiveGraph');
  assert.equal(host.querySelectorAll('.gv-group').length,0);
  host.querySelector('[data-gv-collapse]').click();assert.ok(host.querySelector('.gv-group'));
  const group=host.querySelector('.gv-group');group.dispatchEvent(new a.w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
@@ -425,18 +425,18 @@ test('логистика: неполный маршрут и цикл не те�
  assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
-test('разложение начинается с клиента, суммы затрат по эшелонам и честный статус материального баланса',async t=>{
+test('клиент отдельно от фактической сети, суммы затрат и честный статус материального баланса',async t=>{
  const a=await app(t);await a.go('tree');
- const host=a.d.getElementById('chainInteractiveGraph');assert.ok(host.querySelector('.gv-stage-client'));
- assert.match(host.querySelector('.gv-stage-client').textContent,/Тестовый клиент/);
- assert.ok(host.querySelector('.gv-stage-supplier'));assert.ok(host.querySelector('.gv-stage-stock'));assert.ok(host.querySelector('.gv-stage-transport'));
+ const host=a.d.getElementById('chainInteractiveGraph');assert.match(a.d.querySelector('.chain-order-total').textContent,/Тестовый клиент/);
+ assert.equal(host.querySelectorAll('[data-gv-node]').length,3);assert.equal(host.querySelectorAll('[data-gv-edge]').length,2);
+ assert.ok(host.querySelector('.gv-stage-supplier'));assert.ok(host.querySelector('.gv-stage-stock'));assert.match(host.textContent,/фактическое направление/);
  assert.doesNotMatch(a.d.getElementById('main').textContent,/Техническая схема маршрутов/);
  assert.match(a.d.getElementById('materialBalance').textContent,/недостаточно данных/);
  assert.match(a.d.querySelector('.stage-summary').textContent,/587/);
  const site=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat'));
  assert.ok(site);site.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();assert.ok(a.d.querySelectorAll('#treeTbl tbody tr').length>0);
- await a.click('vmBOM');assert.ok(a.d.querySelector('#chainInteractiveGraph .gv-stage-client'));assert.ok(a.d.querySelector('#chainBomHierarchyGraph svg'));
- await a.click('vmSwim');assert.ok(a.d.querySelector('#interactiveLanes .object-lane'));const lane=a.d.querySelector('#interactiveLanes .object-lane');lane.open=true;lane.querySelector('.chain-select').click();await a.tick();assert.ok(a.d.querySelectorAll('#treeTbl tbody tr').length>0);
+ await a.click('vmBOM');assert.ok(a.d.querySelector('#chainInteractiveGraph svg'));assert.match(a.d.querySelector('#chainInteractiveGraph').textContent,/вложенность состава/);
+ await a.click('vmSwim');assert.equal(a.d.getElementById('treeCanvas').parentElement.hidden,false);const hits=a.d.getElementById('treeCanvas')._h;assert.ok(hits.some(h=>h.html.includes('LI_DF')));hits.find(h=>h.html.includes('LI_DF')).cb();await a.tick();assert.ok(a.d.querySelectorAll('#treeTbl tbody tr').length>0);
  assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
@@ -449,5 +449,34 @@ test('переключатель графа согласован с режимо
  await a.click('vmSwim');let lane=a.d.querySelector('#interactiveLanes .object-lane');lane.open=true;await a.tick();assert.equal(lane.querySelectorAll('.lane-card').length,24);
  lane.querySelector('[data-page="1"]').click();await a.tick();lane=a.d.querySelector('#interactiveLanes .object-lane');assert.ok(lane.open);assert.equal(lane.querySelectorAll('.lane-card').length,6);
  lane.querySelector('.chain-select').click();await a.tick();assert.ok(a.d.querySelector('#interactiveLanes .object-lane').open);assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,1);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('возвращённая сеть: реальная топология основная, клиент отдельно, направление стрелок не выдумано',async t=>{
+ const a=await app(t);await a.go('tree');
+ const m=a.json(`makeOrderGraph(DS.ops,DS.orders[0],'stages')`);
+ assert.equal(m.nodes.length,3);assert.equal(m.edges.length,2);
+ assert.ok(m.nodes.every(n=>!n.key.startsWith('ORDER:')));
+ assert.match(a.d.querySelector('.chain-order-total').textContent,/Тестовый клиент/);
+ assert.match(a.d.querySelector('.chain-order-total').textContent,/587/);
+ assert.equal(a.d.querySelectorAll('#chainInteractiveGraph [data-gv-edge]').length,2);
+ const layout=a.json(`(()=>{const m=makeOrderGraph(DS.ops,DS.orders[0],'stages');const st={expanded:new Set(),expandedEdges:new Set(),force:new Set(),selected:null,chainOnly:false,all:false};return InplanGraph.layout(InplanGraph.project(m,st),{reverseLayout:true})})()`);
+ const site=name=>layout.nodes.find(n=>n.loc===name);
+ assert.ok(site('LI_FS_66413').x<site('LI_OT_Ekat').x);assert.ok(site('LI_OT_Ekat').x<site('LI_PR1_PNOC').x);
+ for(const e of layout.edges){assert.ok(e.source.x>e.target.x);assert.ok(e.rows.length>0)}
+ const first=a.d.querySelector('#chainInteractiveGraph .gv-link').getAttribute('d');
+ const vals=first.match(/-?\d+(?:\.\d+)?/g).map(Number);assert.ok(vals[0]>vals.at(-2),'стрелка заканчивается левее источника');
+ assert.match(a.d.getElementById('materialBalance').textContent,/недостаточно данных/);
+ assert.match(a.d.querySelector('.stage-summary').textContent,/587/);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('табличное дерево сохраняет выбор исходных строк в основной сети, без вымышленного маршрута',async t=>{
+ const a=await app(t);await a.go('tree');
+ a.d.getElementById('chainBomSearch').value='A.2.B';await a.click('chainBomSearchApply');
+ const row=[...a.d.querySelectorAll('#businessBOM .chain-select')].find(b=>b.title==='ID операции: A.2.B');
+ assert.ok(row);row.click();await a.tick();assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,1);
+ assert.match(a.d.getElementById('treeTbl').textContent,/A.2.B/);
+ assert.equal(a.d.querySelectorAll('#chainInteractiveGraph [data-gv-edge]').length,2);
  assert.equal(a.errors.length,0,a.errors.join('\n'));
 });

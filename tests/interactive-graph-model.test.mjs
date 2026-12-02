@@ -53,3 +53,10 @@ test('глубокая сеть группируется по диапазона
  assert.ok(v.edges.every(e=>e.from!==e.to));
  assert.equal(v.edges.flatMap(e=>e.originals).length+v.nodes.reduce((sum,n)=>sum+(n.internalEdges||0),0),n-1);
 });
+
+test('цепочка от локации спроса: зеркальная раскладка не меняет направление реальных маршрутов',()=>{
+ const m=graph(['A','B','C'],[['A','B'],['B','C']]);const p=G.project(m,state());
+ const v=G.layout(p,{reverseLayout:true}),n=Object.fromEntries(v.nodes.map(n=>[n.key,n]));
+ assert.ok(n.C.x<n.B.x&&n.B.x<n.A.x);assert.deepEqual(v.edges.map(e=>[e.source.key,e.target.key]),[['A','B'],['B','C']]);
+ const normal=G.layout(p);assert.ok(normal.nodes.find(n=>n.key==='A').x<normal.nodes.find(n=>n.key==='C').x);
+});

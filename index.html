@@ -6263,13 +6263,12 @@ function drawTreeNodes(c,x,nodes,lineage,isCost){
       x.fillText(sub,n.x+n.w-7,my);
     }else{
       x.fillStyle=dim?CH.dimTxt:CH.txt;x.font='600 10.5px '+FNT;x.textAlign='left';x.textBaseline='top';
-      const maxTitleChars = bnInfo ? 11 : 16;
-      x.fillText(title.length>maxTitleChars?title.slice(0,maxTitleChars-1)+'…':title,n.x+9,n.y+5);
+      const fit=(text,maxWidth)=>{text=String(text||'');if(x.measureText(text).width<=maxWidth)return text;let lo=0,hi=text.length;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(x.measureText(text.slice(0,mid)+'…').width<=maxWidth)lo=mid;else hi=mid-1}return text.slice(0,lo)+'…'};
+      x.fillText(fit(title,n.w-(bnInfo?50:18)),n.x+9,n.y+5);
       x.fillStyle=dim?CH.dimTxt:(isCost?CH.d3:CH.sub);x.font=(isCost?'600 ':'')+'9.5px '+FNT;
-      const maxSub=Math.max(20,Math.floor((n.w-18)/5.8));
-      x.fillText(sub.length>maxSub?sub.slice(0,maxSub-1)+'…':sub,n.x+9,n.y+19);
+      x.fillText(fit(sub,n.w-18),n.x+9,n.y+19);
       if(n.extra&&n.h>=54){x.fillStyle=CH.sub;x.font='9px '+FNT;
-        x.fillText(n.extra.length>maxSub?n.extra.slice(0,maxSub-1)+'…':n.extra,n.x+9,n.y+37)}
+        x.fillText(fit(n.extra,n.w-18),n.x+9,n.y+37)}
     }
 
     // Отрисовка интерактивного индикатора узкого места (Bottleneck Badge)
@@ -6365,10 +6364,10 @@ function treeGraphModel(ops,ord,mode=TREE_VIEW_MODE){
     });
   }else{
     const nodes=InplanChain.activeSteps(active).map(s=>({...s,
-      title:InplanChain.businessTitle(s),
+      title:s.pr||'Материал не указан',
       lane:s.type==='movement'?`${s.fr||'не указано'} → ${s.to||'не указано'}`:(s.pl||s.vd||'Локация не указана'),
       sub:isCost?`${mln(s.cost)} ₽`:`${nf(s.v,1)} т`,
-      extra:s.type==='movement'?(s.tm||'Перевозка'):(s.rs||''),tip:chainStepTip(s),
+      extra:[InplanChain.LABELS[s.type]||s.type,s.type==='movement'?s.tm:s.rs].filter(Boolean).join(' · '),tip:chainStepTip(s),
       color:({production:CH.d3,procurement:CH.d4,stock:CH.d6,movement:CH.d1}[s.type]||CH.d2)}));
     model={nodes,edges:[]};
   }
@@ -6918,8 +6917,9 @@ function drawModeResourceChain(g, ops, ord, isLogistics=false){
 // виртуальных поставок к клиенту. Выбор привязан к исходным строкам.
 function makeOrderGraph(ops,ord,mode){
   const active=treeActiveOps(ops),bom=mode==='bom',m=bom?InplanChain.hierarchy(active):InplanChain.network(active);
+  const stageOf=s=>s.type==='production'?(!ord.prod||!s.pr?'other':s.pr===ord.prod?'finished':'semi'):s.type==='procurement'?'supplier':s.type==='stock'?'stock':s.type==='movement'?'transport':'other';
   if(bom){
-    const nodes=m.nodes.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
+    const nodes=m.nodes.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,stage:n.group?'other':stageOf(n),capacity:chainCapacityInfo(n.rows,ord),role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
       search:[n.oid,n.pr,n.fr,n.to,n.pl,n.vd].join(' '),metric:n.group?'Затраты включают потомков':n.v?nf(n.v,2)+' т · объём шага':'Без объёма',
       details:[n.group?'Структурный узел по ID, не отдельная поставка; вложенные затраты повторно не складываются.':`Объём шага: ${nf(n.v,2)} т`,
         `Затраты: ${nf(n.cost,2)} ₽`,n.rc?`Потребление ресурсов: ${nf(n.rc,2)} (ед. источника)`:'',n.oid?'ID операции: '+n.oid:'',`Исходных строк: ${n.rows.length}`].filter(Boolean)}));
@@ -6929,45 +6929,14 @@ function makeOrderGraph(ops,ord,mode){
   }
   const nodes=m.nodes.map(n=>{
     const types=[...new Set(n.local.map(s=>InplanChain.LABELS[s.type]||s.type))];if(ord.loc&&n.loc===ord.loc)types.push('Локация спроса');const role=types.join(' · ')||'Транзит / приёмка';
-    return {...n,role,search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
+    const localTypes=n.local,primary=localTypes.find(s=>s.type==='production'&&ord.prod&&s.pr===ord.prod)||localTypes.find(s=>s.type==='production')||localTypes.find(s=>s.type==='procurement')||localTypes.find(s=>s.type==='stock');
+    return {...n,role,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:chainCapacityInfo(n.rows,ord),search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
       details:[`Локальные затраты без перевозок: ${nf(n.cost,2)} ₽`,...n.local.map(s=>`${InplanChain.LABELS[s.type]||s.type} · ${s.pr||'Материал не указан'} · ${nf(s.v,2)} т · ${nf(s.cost,2)} ₽${s.rc?' · ресурсы '+nf(s.rc,2):''}`),`Исходных строк: ${n.rows.length}`]};
   });
   const byKey=new Map(m.nodes.map(n=>[n.key,n]));
-  return {nodes,edges:m.edges.map(e=>({...e,label:[e.tm||'Перемещение',e.pr].filter(Boolean).join(' · '),
+  return {nodes,edges:m.edges.map(e=>({...e,capacity:chainCapacityInfo(e.rows,ord),label:[e.tm||'Перемещение',e.pr].filter(Boolean).join(' · '),
     title:(byKey.get(e.from)?.title||'—')+' → '+(byKey.get(e.to)?.title||'—'),
     details:[`Материал: ${e.pr||'не указан'}`,`Транспорт: ${e.tm||'не указан'}`,`Оборот: ${nf(e.v,2)} т`,`Затраты: ${nf(e.cost,2)} ₽`,`Исходных строк: ${e.rows.length}`]}))};
-}
-// Дерево группирует фактические строки, не утверждая распределение тонн по рецептам.
-function makeBreakdownGraph(ops,ord,mode){
-  const all=treeActiveOps(ops),summary=InplanChain.breakdown(all,ord),root='ORDER:'+ord.id;
-  const nodes=[{key:root,title:ord.cl||'Клиент не указан',role:'Клиент / заказ',stage:'client',rows:all,
-    cost:ord.cost,metric:`Отгрузка ${nf(ord.sal,2)} т · спрос ${nf(ord.dem,2)} т`,costMetric:`Себестоимость ${nf(ord.cost,2)} ₽`,
-    details:[`Заказ №${ord.id} · ${ord.prod||'Материал не указан'}`,`Спрос: ${nf(ord.dem,2)} т · отгрузка: ${nf(ord.sal,2)} т`,`Себестоимость: ${nf(ord.cost,2)} ₽`,`Локация спроса: ${ord.loc||'не указана'}`]}],edges=[];
-  for(const stage of summary.stages){
-    const sk='STAGE:'+stage.id,rows=stage.steps.flatMap(s=>s.rows),stageOrder=['stock','transport','finished','semi','supplier','other'].indexOf(stage.id);
-    const materials=[...stage.materials].filter(([,v])=>v!==0);
-    nodes.push({key:sk,title:stage.title,role:'Эшелон · затраты операций',stage:stage.id,stageOrder,rows,cost:stage.cost,
-      metric:materials.length===1?`${materials[0][0]} · ${nf(materials[0][1],2)} т оборота`:`${materials.length} материалов · см. детали`,
-      costMetric:`${nf(stage.cost,2)} ₽${ord.cost?' · '+pc(stage.cost/ord.cost):''}`,search:materials.map(a=>a[0]).join(' '),
-      details:[`Операций: ${stage.steps.length}`,`Затраты эшелона: ${nf(stage.cost,2)} ₽`,...materials.map(([pr,v])=>`${pr}: ${nf(v,2)} т оборота операций`),'Объёмы разных этапов нельзя суммировать в отгрузку.']});
-    edges.push({key:'BRANCH:'+sk,from:root,to:sk,sourceKey:sk,label:'Состав заказа',rows});
-    const sites=new Map();stage.steps.forEach(s=>{const name=s.type==='movement'?`${s.fr||'Отправитель не указан'} → ${s.to||'Получатель не указан'}`:(s.pl||s.vd||'Локация не указана');if(!sites.has(name))sites.set(name,[]);sites.get(name).push(s)});
-    for(const [name,steps] of sites){
-      const nk='STAGE_SITE:'+JSON.stringify([stage.id,name]),siteRows=steps.flatMap(s=>s.rows),cost=S(steps,s=>s.cost);
-      const cap=chainCapacityInfo(siteRows,ord);
-      nodes.push({key:nk,title:name,role:stage.title,stage:stage.id,stageOrder,rows:siteRows,cost,capacity:cap,search:steps.map(s=>[s.pr,s.oid].join(' ')).join(' '),
-        metric:`${steps.length} операций · материалы в деталях`,costMetric:`${nf(cost,2)} ₽`,
-        details:[`Объект / маршрут: ${name}`,`Затраты операций: ${nf(cost,2)} ₽`,...steps.slice(0,30).map(s=>`${s.pr||'Материал не указан'} · ${nf(s.v,2)} т · ${nf(s.cost,2)} ₽`),...(steps.length>30?['Полные данные — в реестре']:[])]});
-      edges.push({key:'BRANCH:'+nk,from:sk,to:nk,sourceKey:nk,label:'Состав эшелона',rows:siteRows});
-      if(mode==='bom'||mode==='swimlanes')for(const step of steps){
-        nodes.push({...step,title:InplanChain.businessTitle(step),role:stage.title,stage:stage.id,stageOrder,search:[step.oid,step.pr,step.pl,step.fr,step.to].join(' '),
-          metric:step.v?`${nf(step.v,2)} т · объём шага`:'Без объёма',costMetric:`${nf(step.cost,2)} ₽`,
-          details:[`Объём шага: ${nf(step.v,2)} т`,`Затраты: ${nf(step.cost,2)} ₽`,step.oid?'ID операции: '+step.oid:'',step.rc?`Ресурсы: ${nf(step.rc,2)}`:''].filter(Boolean)});
-        edges.push({key:'BRANCH:'+step.key,from:nk,to:step.key,sourceKey:step.key,label:'Операция',rows:step.rows});
-      }
-    }
-  }
-  return {nodes,edges,summary};
 }
 function stageTotalsHTML(ops,ord){
   const b=InplanChain.breakdown(treeActiveOps(ops),ord);
@@ -7204,8 +7173,12 @@ function tabTREE(){
   } else if(TREE_FOCUSED_KEY){
     const fk=TREE_FOCUSED_KEY;
     const model=!isCustomMode&&TREE_VIEW_MODE!=='waterfall'?treeGraphModel(curOpsAll,curOrd):null;
-    const selectionModel=['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?makeBreakdownGraph(curOpsAll,curOrd,TREE_VIEW_MODE):model;
-    const selected=(selectionModel&&[...selectionModel.nodes,...selectionModel.edges].find(n=>n.key===fk))||(TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'?(()=>{const r=makeOrderGraph(curOpsAll,curOrd,TREE_VIEW_MODE);return [...r.nodes,...r.edges].find(n=>n.key===fk)})():null);
+    const selectionModel=TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'?makeOrderGraph(curOpsAll,curOrd,TREE_VIEW_MODE):model;
+    let selected=selectionModel&&[...selectionModel.nodes,...selectionModel.edges].find(n=>n.key===fk);
+    // Табличное дерево доступно в каждом режиме. Его операции и структурные
+    // группы должны открывать исходные строки даже в физической сети.
+    if(!selected&&(fk.startsWith('BOM:')||fk.startsWith('STEP:')))
+      selected=InplanChain.hierarchy(curOps).nodes.find(n=>n.key===fk);
     if(selected){tableOps=selected.rows||[];focusTitle=selected.title||`${selected.tm||'Перемещение'}: ${selected.pr||'—'}`}
     else if(fk.startsWith('VD_')||fk.startsWith('SW_VD_')){
       const vd=fk.replace(/^(VD_|SW_VD_)/,'');
@@ -7262,9 +7235,9 @@ function tabTREE(){
         <h3>${TREE_VIEW_MODE==='prod_res'?'Цепочка производственных мощностей заказа №'+curOrd.id:TREE_VIEW_MODE==='log_res'?'Цепочка логистических мощностей заказа №'+curOrd.id:'Цепочка пополнения заказа №'+curOrd.id}</h3>
         <div class="sub" style="margin-bottom:0">${isCustomMode?`Сквозная визуализация загрузки мощностей от норматива. Клик по ресурсу фильтрует реестр мощностей внизу. Отбор узлов: ресурсы операций заказа + ограничения справочника того же вида, совпавшие с заказом по периоду, продуктам BOM и направлению (ограничения без масок подходят любому заказу). Критическими считаются загрузка ≥${Math.round(BN_UTIL*100)}% и блокировки const=0 — те же пороги, что во вкладке «Мощности», но там реестр всей схемы, а здесь только узлы заказа.`
           :(TREE_VIEW_MODE==='stages'
-          ?'От клиента к бизнес-эшелонам и объектам. Затраты разделены по операциям; фактические маршруты доступны отдельно. Клик открывает исходные строки.'
-          :TREE_VIEW_MODE==='bom'?'От клиента к эшелонам, объектам и операциям. Дерево группирует факты; вложенность не доказывает рецептуру или расход компонентов.'
-          :TREE_VIEW_MODE==='swimlanes'?'Интерактивные группы объектов и маршрутов: раскрывайте операции и выбирайте исходные строки. Группировка не означает хронологию.'
+          ?'Фактические объекты и перемещения по заказу: стрелки идут по данным маршрутов. Локация спроса отмечена на схеме, если присутствует в операциях; итог заказа показан отдельно, без выдуманной связи с клиентом.'
+          :TREE_VIEW_MODE==='bom'?'Графическое дерево вложенности операций по ID. Цвет отражает тип операции, вложенность не доказывает рецептуру или физическую поставку. Клик открывает исходные строки.'
+          :TREE_VIEW_MODE==='swimlanes'?'Операции по дорожкам объектов и маршрутов: клик по карточке открывает исходные строки. Расположение не означает хронологию.'
           :'Объёмы операций не складываются в объём отгрузки: одни и те же тонны могут проходить несколько шагов. Водопад использует только фактические статьи затрат и явно показывает расхождения с итогами заказа.')}</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -7298,10 +7271,11 @@ function tabTREE(){
       <button class="chip ${TREE_OP_TYPE_FILTER==='procurement'?'on':''}" id="fltOpPc"><i style="background:${CH.d4}"></i>Закупки (${cPc})</button>
       ${cSt>0?`<button class="chip ${TREE_OP_TYPE_FILTER==='stock'?'on':''}" id="fltOpSt"><i style="background:${CH.d6}"></i>Запас, stock (${cSt})</button>`:''}
     </div>`:''}
-    ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`${TREE_VIEW_MODE==='swimlanes'?interactiveLanesHTML(curOpsAll):'<div id="chainInteractiveGraph"></div>'}${stageTotalsHTML(curOpsAll,curOrd)}${materialFactsHTML(curOpsAll,curOrd)}
-      <details><summary>Табличное дерево и поиск</summary>${businessBOMHTML(curOpsAll,curOrd)}</details>
-      ${TREE_VIEW_MODE==='stages'?'<details><summary>Фактические маршруты объектов</summary><div id="chainRouteGraph"></div></details>':TREE_VIEW_MODE==='bom'?'<details><summary>Вложенность операций по ID (BOM)</summary><div id="chainBomHierarchyGraph"></div></details>':''}`:''}
-    <div class="chart-xscroll" ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?'hidden':''}><canvas id="treeCanvas" height="480" role="img" aria-label="Цепочка пополнения заказа: операции, объёмы и затраты; исходные строки в реестре ниже"></canvas></div>
+    ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`<div class="chain-order-total"><b>Клиент: ${esc(curOrd.cl||'не указан')} · ${esc(curOrd.prod||'Материал не указан')}</b><span>Спрос: ${nf(curOrd.dem,2)} т · отгрузка: ${nf(curOrd.sal,2)} т · себестоимость заказа: ${nf(curOrd.cost,2)} ₽ · локация спроса: ${esc(curOrd.loc||'не указана')}</span></div>
+      ${TREE_VIEW_MODE==='swimlanes'?(InplanChain.activeSteps(curOps).length>60?interactiveLanesHTML(curOpsAll):''):'<div id="chainInteractiveGraph"></div>'}`:''}
+    <div class="chart-xscroll" ${TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'||(TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length>60)?'hidden':''}><canvas id="treeCanvas" height="480" role="img" aria-label="Цепочка пополнения заказа: операции, объёмы и затраты; исходные строки в реестре ниже"></canvas></div>
+    ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`${TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length<=60?`<details><summary>Доступные карточки операций по объектам</summary>${interactiveLanesHTML(curOpsAll)}</details>`:''}${stageTotalsHTML(curOpsAll,curOrd)}${materialFactsHTML(curOpsAll,curOrd)}
+      <details><summary>Табличное дерево и поиск</summary>${businessBOMHTML(curOpsAll,curOrd)}</details>`:''}
     ${!isCustomMode?chainCostSummary(curOpsAll,curOrd):''}
     <div class="dq w" id="treeClipWarn" style="display:none;margin-top:8px"></div>
   </div>
@@ -7352,24 +7326,16 @@ function tabTREE(){
 
     bindBusinessChain();
     if(['stages','bom'].includes(TREE_VIEW_MODE)){
-      const interactive=makeBreakdownGraph(curOpsAll,curOrd,TREE_VIEW_MODE);
+      const interactive=makeOrderGraph(curOpsAll,curOrd,TREE_VIEW_MODE);
       InplanGraph.mount($('#chainInteractiveGraph'),interactive,{
         stateKey:'order:'+curOrd.id+':'+TREE_VIEW_MODE+':'+TREE_OP_TYPE_FILTER,
-        selectedKey:TREE_FOCUSED_KEY,decomposition:true,metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
+        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',reverseLayout:TREE_VIEW_MODE==='stages',metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
         onNode:n=>{TREE_FOCUSED_KEY=n.key;render()},
         onAction:n=>{if(n.capacity){TREE_FOCUSED_KEY=n.capacity.rs;TREE_VIEW_MODE=n.capacity.isLogistics?'log_res':'prod_res';render()}},
         onEdge:e=>{TREE_FOCUSED_KEY=e.sourceKey||e.key;render()},
         onClear:()=>{TREE_FOCUSED_KEY=null;render()}
       });
     }
-    const hierarchyHost=$('#chainBomHierarchyGraph');
-    if(hierarchyHost){const bomGraph=makeOrderGraph(curOpsAll,curOrd,'bom');
-      InplanGraph.mount(hierarchyHost,bomGraph,{stateKey:'hierarchy:'+curOrd.id+':'+TREE_OP_TYPE_FILTER,bom:true,selectedKey:TREE_FOCUSED_KEY,
-        onNode:n=>{TREE_FOCUSED_KEY=n.key;render()},onEdge:e=>{TREE_FOCUSED_KEY=e.sourceKey||e.key;render()},onClear:()=>{TREE_FOCUSED_KEY=null;render()}});}
-    const routeHost=$('#chainRouteGraph');
-    if(routeHost){const routes=makeOrderGraph(curOpsAll,curOrd,'stages');
-      InplanGraph.mount(routeHost,routes,{stateKey:'routes:'+curOrd.id+':'+TREE_OP_TYPE_FILTER,selectedKey:TREE_FOCUSED_KEY,
-        onNode:n=>{TREE_FOCUSED_KEY=n.key;render()},onEdge:e=>{TREE_FOCUSED_KEY=e.key;render()},onClear:()=>{TREE_FOCUSED_KEY=null;render()}});}
     $('#treeOrderSelect').onchange=e=>{CHAIN_BOM_PAGE=0;CHAIN_BOM_OPEN.clear();CHAIN_BOM_QUERY='';CHAIN_GROUPS_OPEN.clear();SELECTED_ORDER_ID=+e.target.value;LANE_OPEN.clear();LANE_PAGE.clear();TREE_FOCUSED_KEY=null;render()};
     if($('#treeResetFocus'))$('#treeResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};
     if($('#tblResetFocus'))$('#tblResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};
@@ -7389,7 +7355,7 @@ function tabTREE(){
     if($('#fltOpMv'))$('#fltOpMv').onclick=()=>setOp('movement');
     if($('#fltOpPc'))$('#fltOpPc').onclick=()=>setOp('procurement');
     if($('#fltOpSt'))$('#fltOpSt').onclick=()=>setOp('stock');
-    if(['stages','bom','swimlanes'].includes(TREE_VIEW_MODE))return;
+    if(TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'||(TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length>60))return;
     let reqH=480;
     if(TREE_VIEW_MODE==='prod_res'||TREE_VIEW_MODE==='log_res'){
       const isLog = (TREE_VIEW_MODE==='log_res');
