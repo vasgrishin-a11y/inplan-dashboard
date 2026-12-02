@@ -212,9 +212,10 @@ test('переход по заказу с узкого места открыва
 
   /* Видимое состояние кнопок и карточки «Режим» совпадает с внутренним */
   assert.match(ctx.document.getElementById('vmStages').className, /\bp\b/, 'кнопка «Этапы цепи» активна');
-  assert.ok(ctx.document.getElementById('businessChain'), 'основной вид — бизнес-эшелоны');
-  assert.match(ctx.document.getElementById('businessChain').textContent,/Отгрузка клиенту:/, 'тоннаж заказа показан явно');
-  assert.match(ctx.document.getElementById('businessChain').textContent,/Себестоимость заказа:/, 'стоимость показана одновременно с тоннажем');
+  assert.ok(ctx.document.querySelector('#chainInteractiveGraph svg'), 'основной вид — бизнес-эшелоны');
+  assert.match(ctx.document.getElementById('materialBalance').textContent,/отгрузка:/, 'тоннаж заказа показан явно');
+  assert.match(ctx.document.querySelector('.chain-cost-summary').textContent,/Себестоимость заказа:/, 'себестоимость показана в сверке');
+  assert.match(ctx.document.querySelector('#chainInteractiveGraph [data-gv-metric=vol]').className,/\bp\b/, 'на графе активны тонны');
   const modeCard = ctx.kpi('Режим');
   assert.ok(modeCard, 'карточка «Режим» есть');
   assert.equal(modeCard.querySelector('.v').textContent.trim(), 'Бизнес-эшелоны',

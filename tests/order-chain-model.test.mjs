@@ -134,3 +134,18 @@ test('группы BOM названы по бизнес-составу, техн
   }
   assert.ok(tree.nodes.some(n=>!n.group&&n.title.includes('Перемещение')));
 });
+
+test('эшелоны: себестоимость делится без повторного учёта; разные материалы не суммируются в отгрузку',()=>{
+ const data=[{o:1,p:0,oid:'p',type:'procurement',pr:'сырьё',pl:'S',v:12,cost:120},{o:1,p:0,oid:'s',type:'production',pr:'полуфабрикат',pl:'F',v:11,cost:50},{o:1,p:0,oid:'f',type:'production',pr:'готовый',pl:'F',v:10,cost:80},{o:1,p:0,oid:'m',type:'movement',pr:'готовый',fr:'F',to:'W',v:10,cost:30},{o:1,p:0,oid:'st',type:'stock',pr:'готовый',pl:'W',v:10,cost:20}];
+ const b=C.breakdown(data,{prod:'готовый',loc:'W',dem:10,sal:10,cost:310});
+ assert.equal(b.stages.length,5);assert.equal(b.stages.reduce((s,x)=>s+x.cost,0),300);assert.equal(b.residual,10);
+ assert.equal(b.stages.find(s=>s.id==='finished').steps.length,1);assert.equal(b.stages.find(s=>s.id==='semi').steps.length,1);
+ assert.equal(b.demandFacts.incoming,10);assert.equal(b.demandFacts.stock,10);
+ assert.ok(!('balance' in b.demandFacts));
+});
+
+test('эшелоны: мультиресурсный шаг, нулевой тариф и отрицательная корректировка',()=>{
+ const a={o:1,p:0,oid:'x',type:'movement',fr:'A',to:'B',pr:'P',v:5,cost:20};
+ const b=C.breakdown([a,{...a,cost:-3}, {...a,oid:'y',v:2,cost:0}],{prod:'P',loc:'B',cost:17});
+ assert.equal(b.stages[0].steps.length,2);assert.equal(b.stages[0].cost,17);assert.equal(b.demandFacts.incoming,7);assert.equal(b.residual,0);
+});

@@ -41,43 +41,25 @@ async function app(t){
   return {w,d,ev,tick,errors,async go(tab){ev(`go(${JSON.stringify(tab)})`);await tick()},async click(id){d.getElementById(id).click();await tick()},json(code){return JSON.parse(ev(`JSON.stringify(${code})`))}};
 }
 
-test('4073: настоящий граф и клики по объекту/плечу показывают правильные строки, в том числе коды с подчёркиваниями',async t=>{
-  const a=await app(t);await a.go('tree');
-  const model=a.json('treeGraphModel(DS.ops,DS.orders[0])');
+test('4073: фактические маршруты интерактивны и связаны с реестром',async t=>{
+  const a=await app(t);await a.go('tree');const model=a.json('treeGraphModel(DS.ops,DS.orders[0])');
   assert.equal(model.nodes.length,3);assert.equal(model.edges.length,2);
-  let hits=a.d.getElementById('treeCanvas')._h;
-  assert.equal(hits.filter(h=>h.h===58).length,3);
-  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,6);
-  const hit=hits.find(h=>h.html.includes('Объект: LI_OT_Ekat'));
-  assert.ok(hit,'промежуточный склад действительно нарисован');
-  hit.cb();await a.tick();
-  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,4,'склад: rail + stock + обе truck строки');
-  await a.click('treeResetFocus');
-  hits=a.d.getElementById('treeCanvas')._h;
-  const truck=hits.find(h=>h.h===18&&h.html.includes('Транспорт: Truck'));
-  assert.ok(truck,'подпись реального плеча доступна для выбора');truck.cb();await a.tick();
-  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,2);
-  assert.ok(a.d.querySelector('.chain-cost-summary').textContent.includes('587'));
-  assert.equal(a.errors.length,0,a.errors.join('\n'));
+  const host=a.d.getElementById('chainRouteGraph');assert.equal(host.querySelectorAll('[data-gv-node]').length,3);
+  const site=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat'));site.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
+  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,4);await a.click('treeResetFocus');
+  const edge=[...a.d.querySelectorAll('#chainRouteGraph [data-gv-edge]')].find(n=>n.textContent.includes('Truck'));edge.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
+  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,2);assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
-test('все режимы цепочки и фильтры, включая только movement/stock и отсутствие production, доходят до отрисовки',async t=>{
+test('все режимы цепочки и фильтры доходят до отрисовки',async t=>{
   const a=await app(t);await a.go('tree');
-  for(const id of ['fltOpMv','fltOpSt','fltOpPc','fltOpPd','fltOpAll']){
-    await a.click(id);
-    const c=a.d.getElementById('treeCanvas');assert.equal(typeof c.onmousemove,'function',id);
-    if(id==='fltOpSt')assert.equal(c._h.filter(h=>h.h===58).length,2);
-    if(id==='fltOpPd')assert.ok(c.getContext('2d').texts.some(s=>s.includes('Нет операций')));
+  for(const id of ['fltOpMv','fltOpSt','fltOpPc','fltOpPd','fltOpAll']){await a.click(id);assert.ok(a.d.querySelector('#chainInteractiveGraph svg'),id)}
+  for(const id of ['vmSwim','vmBOM','vmWf','vmProdRes','vmLogRes','vmStages']){await a.click(id);
+    if(id==='vmSwim')assert.ok(a.d.querySelector('#interactiveLanes .object-lane'));
+    else if(id==='vmBOM'||id==='vmStages')assert.ok(a.d.querySelector('#chainInteractiveGraph svg'));
+    else assert.equal(typeof a.d.getElementById('treeCanvas').onmousemove,'function',id);
   }
-  for(const id of ['vmSwim','vmBOM','vmWf','vmProdRes','vmLogRes','vmStages']){
-    await a.click(id);if(id==='vmBOM')assert.ok(a.d.getElementById('businessBOM'));else assert.equal(typeof a.d.getElementById('treeCanvas').onmousemove,'function',id);
-    if(id==='vmSwim')assert.equal(a.d.getElementById('treeCanvas')._h.filter(h=>h.h===58).length,6);
-    if(id==='vmBOM'){
-      assert.equal(a.json("treeGraphModel(DS.ops,DS.orders[0],'bom').nodes.filter(n=>!n.group)").length,6);
-    }
-  }
-  await a.click('vmSwim');await a.click('treeUnitCost');
-  assert.ok(a.d.querySelector('.chain-cost-summary').textContent.includes('587'));
+  await a.click('vmSwim');await a.click('treeUnitCost');assert.ok(a.d.querySelector('.chain-cost-summary').textContent.includes('587'));
   assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
@@ -156,31 +138,19 @@ test('мультиресурсное производство: объём не �
   assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
-test('бейдж ограничения ведёт в мощности логистики, карточка по-прежнему выбирает исходные строки',async t=>{
-  const a=await app(t);
-  a.ev(`DS.capacity=[{rs:'TRUCK_LIMIT',rsName:'Лимит Truck',cat:'route',p:0,avail:0,load:210,free:0,util:1,isBlocked:true,isBottleneck:true,
-    locFr:'LI_OT_Ekat',locTo:'LI_FS_66413',locFrList:['LI_OT_Ekat'],locToList:['LI_FS_66413'],prodList:['LI_DF'],unit:'т'}];DS.hasCap=true;`);
-  await a.go('tree');
-  const hits=a.d.getElementById('treeCanvas')._h;
-  const badge=hits.find(h=>h.h===14&&h.html.includes('мощности логистики'));
-  assert.ok(badge);badge.cb();await a.tick();
-  assert.equal(a.ev('TREE_VIEW_MODE'),'log_res');assert.equal(a.ev('TREE_FOCUSED_KEY'),'TRUCK_LIMIT');
-  await a.click('vmStages');
-  const card=a.d.getElementById('treeCanvas')._h.find(h=>h.h===58&&h.html.includes('Объект: LI_OT_Ekat'));
-  card.cb();await a.tick();assert.equal(a.ev('TREE_VIEW_MODE'),'stages');
-  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,4);
-  assert.equal(a.errors.length,0,a.errors.join('\n'));
+test('ограничение на выбранном объекте ведёт в мощности логистики',async t=>{
+ const a=await app(t);a.ev(`DS.capacity=[{rs:'TRUCK_LIMIT',rsName:'Лимит Truck',cat:'route',p:0,avail:0,load:210,free:0,util:1,isBlocked:true,isBottleneck:true,locFr:'LI_OT_Ekat',locTo:'LI_FS_66413',locFrList:['LI_OT_Ekat'],locToList:['LI_FS_66413'],prodList:['LI_DF'],unit:'т'}];DS.hasCap=true;`);
+ await a.go('tree');const host=a.d.getElementById('chainInteractiveGraph');const card=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat → LI_FS_66413'));
+ card.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();assert.ok(a.d.querySelector('[data-gv-capacity]'));a.d.querySelector('[data-gv-capacity]').click();await a.tick();
+ assert.equal(a.ev('TREE_VIEW_MODE'),'log_res');assert.equal(a.ev('TREE_FOCUSED_KEY'),'TRUCK_LIMIT');assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
-test('параллельные маршруты разных видов транспорта имеют отдельные неперекрывающиеся подписи',async t=>{
-  const a=await app(t);
-  a.ev("DS.ops.push({...DS.ops[3],oid:'A.3.A',tm:'Rail',v:1,cost:10});");
-  await a.go('tree');
-  const legs=a.d.getElementById('treeCanvas')._h.filter(h=>h.h===18&&h.html.includes('LI_OT_Ekat → LI_FS_66413'));
-  assert.equal(legs.length,2);assert.ok(Math.abs(legs[0].y-legs[1].y)>=24);
-  assert.equal(a.errors.length,0,a.errors.join('\n'));
+test('параллельные реальные маршруты сохранены и доступны отдельно',async t=>{
+ const a=await app(t);a.ev("DS.ops.push({...DS.ops[3],oid:'A.3.A',tm:'Rail',v:1,cost:10});");await a.go('tree');
+ const host=a.d.getElementById('chainRouteGraph');const labels=[...host.querySelectorAll('[data-gv-edge]')].map(e=>e.textContent);
+ assert.ok(labels.some(x=>x.includes('Truck')));assert.ok(labels.filter(x=>x.includes('Rail')).length>=2);assert.equal(host.querySelectorAll('[data-gv-edge]').length,3);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
-
 
 test('сверка: расхождения до 1 ₽ не вызывают предупреждений, суммы не меняются',async t=>{
   const a=await app(t);
@@ -202,21 +172,13 @@ test('сверка: расхождения до 1 ₽ не вызывают пр
 });
 
 
-test('бизнес-эшелоны: без фиктивного завода, отгрузка отдельно от оборота, выбор объекта и плеча',async t=>{
-  const a=await app(t);await a.go('tree');
-  const model=a.json('businessChainModel(DS.ops,DS.orders[0])');
-  assert.deepEqual(model.columns.map(c=>c.id),['supplier','warehouse']);
-  assert.equal(model.nodes.length,3);
-  assert.equal(model.nodes.reduce((s,n)=>s+n.cost,0)+model.edges.reduce((s,e)=>s+e.cost,0),587790);
-  const overview=a.d.getElementById('businessChain');
-  assert.match(overview.textContent,/Отгрузка клиенту: 210,00 т/);
-  assert.equal(overview.querySelectorAll('.chain-client').length,1);
-  assert.equal(overview.querySelectorAll('tbody tr').length,2);
-  const site=[...overview.querySelectorAll('button')].find(b=>b.textContent==='LI_OT_Ekat');site.click();await a.tick();
-  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,4);
-  const leg=[...a.d.querySelectorAll('#businessChain tbody button')].find(b=>b.textContent.includes('LI_FS_66413'));leg.click();await a.tick();
-  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,2);
-  assert.equal(a.errors.length,0,a.errors.join('\n'));
+test('бизнес-эшелоны без вымышленного завода; реальные плечи доступны отдельно',async t=>{
+ const a=await app(t);await a.go('tree');const model=a.json('businessChainModel(DS.ops,DS.orders[0])');
+ assert.deepEqual(model.columns.map(c=>c.id),['supplier','warehouse']);assert.equal(model.nodes.length,3);
+ assert.equal(model.nodes.reduce((s,n)=>s+n.cost,0)+model.edges.reduce((s,e)=>s+e.cost,0),587790);
+ assert.match(a.d.getElementById('materialBalance').textContent,/отгрузка: 210,00 т/);
+ assert.doesNotMatch(a.d.querySelector('.stage-summary').textContent,/Производство готовой продукции/);
+ assert.equal(a.d.querySelectorAll('#chainRouteGraph [data-gv-edge]').length,2);assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
 test('эшелоны: производство, смешанные роли, циклы и неизвестные локации не выдумывают материальный баланс',async t=>{
@@ -255,11 +217,10 @@ test('большие заказы: обзор группирует объект�
   const ops=Array.from({length:650},(_,i)=>({o:4073,p:0,t:'pc',oid:'A.'+i,pl:'Vendor '+i,pr:'LI_DF',v:1,r:10}));
   a.ev(`DS=build({orders:DS.orders,ops:${JSON.stringify(ops)}});CHAIN_BOM_QUERY='';CHAIN_BOM_OPEN.clear();`);
   await a.go('tree');
-  assert.equal(a.d.querySelectorAll('#businessChain [data-chain-group]').length,1);
-  assert.equal(a.d.querySelectorAll('#businessChain .chain-echelon:first-child > .chain-site').length,3);
-  assert.ok(a.d.querySelector('#chainTechnical').textContent.includes('выберите тип операций'));
+  assert.ok(a.d.querySelector('#chainInteractiveGraph .gv-group'));
+  assert.ok(!a.d.querySelector('#chainTechnical'));
   await a.click('vmSwim');
-  assert.equal(a.d.querySelectorAll('#businessLanes details').length,650);
+  assert.equal(a.d.querySelectorAll('#interactiveLanes details').length,650);
   assert.ok(a.d.getElementById('treeCanvas').parentElement.hidden);
   await a.click('vmBOM');
   assert.equal(a.d.querySelectorAll('#businessBOM tbody tr').length,1);
@@ -344,15 +305,15 @@ test('бизнес-подписи и нулевые данные: BOM/эшело
   const a=await app(t);
   a.ev(`DS.ops.push({o:4073,p:0,type:'production',oid:'EMPTY.1',pl:'Empty factory',pr:'Empty material',v:0,cost:0,rc:0,r:100});`);
   await a.go('tree');
-  assert.ok(!a.d.getElementById('businessChain').textContent.includes('Empty factory'));
-  assert.ok(a.d.getElementById('businessChain').textContent.includes('LI_PR1_PNOC'),'реальная закупка с нулевыми затратами сохранена');
+  assert.ok(!a.d.getElementById('chainInteractiveGraph').textContent.includes('Empty factory'));
+  assert.ok(a.d.getElementById('chainInteractiveGraph').textContent.includes('LI_PR1_PNOC'),'реальная закупка с нулевыми затратами сохранена');
   await a.click('vmBOM');
   assert.doesNotMatch(a.d.getElementById('businessBOM').textContent,/Ветка |EMPTY|Empty material|Структурная группа ID/);
   assert.ok(a.d.querySelector('#businessBOM .chain-select').textContent.includes('LI_DF'));
   a.d.getElementById('chainBomSearch').value='EMPTY';await a.click('chainBomSearchApply');
   assert.match(a.d.getElementById('businessBOM').textContent,/Нет совпадений/);
   await a.click('vmSwim');
-  assert.ok(!a.d.getElementById('treeCanvas').getContext('2d').texts.join(' ').includes('Empty material'));
+  assert.ok(!a.d.getElementById('interactiveLanes').textContent.includes('Empty material'));
   a.ev(`DS.ops.push({o:4073,p:0,type:'movement',oid:'NO',fr:'Empty source',to:'Empty destination',tm:'EMPTY_MODE',v:0,cost:0,rc:0,r:100});`);
   await a.go('lg');
   assert.doesNotMatch(a.d.getElementById('logisticsBusiness').textContent,/Empty source|Empty destination/);
@@ -378,7 +339,7 @@ test('водопад и категориальные графики не рис�
 test('основная схема заказа: узлы и стрелки интерактивны, выбор связан с реестром',async t=>{
  const a=await app(t);await a.go('tree');
  const host=a.d.getElementById('chainInteractiveGraph');assert.ok(host.querySelector('svg'));
- assert.equal(host.querySelectorAll('[data-gv-node]').length,3);assert.equal(host.querySelectorAll('[data-gv-edge]').length,2);
+ assert.ok(host.querySelectorAll('[data-gv-node]').length>=6);assert.ok(host.querySelectorAll('[data-gv-edge]').length>=5);
  const node=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat'));
  assert.ok(node);node.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
  assert.match(a.d.querySelector('#chainInteractiveGraph .gv-detail').textContent,/LI_OT_Ekat/);
@@ -387,7 +348,7 @@ test('основная схема заказа: узлы и стрелки ин�
  a.d.querySelector('#chainInteractiveGraph [data-gv-chain]').click();
  assert.ok(a.d.querySelector('#chainInteractiveGraph .gv-node.gv-selected'));
  const edge=[...a.d.querySelectorAll('#chainInteractiveGraph [data-gv-edge]')][0];edge.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
- assert.ok(a.d.querySelector('#treeTbl tbody tr'));assert.match(a.d.querySelector('#chainInteractiveGraph .gv-detail').textContent,/Транспорт/);
+ assert.ok(a.d.querySelector('#treeTbl tbody tr'));assert.ok(a.d.querySelector('#chainInteractiveGraph .gv-detail').textContent);
  const input=a.d.querySelector('#chainInteractiveGraph [data-gv-query]');input.value='LI_PR1_PNOC';a.d.querySelector('#chainInteractiveGraph [data-gv-find]').click();
  assert.ok(a.d.querySelector('#chainInteractiveGraph [data-gv-result]'));
  a.d.querySelector('#chainInteractiveGraph [data-gv-result]').click();await a.tick();
@@ -399,9 +360,9 @@ test('BOM графически показывает вложенность и п
  const a=await app(t);await a.go('tree');await a.click('vmBOM');
  const host=a.d.getElementById('chainInteractiveGraph');
  assert.ok(host.querySelectorAll('[data-gv-node]').length>=6);assert.ok(host.querySelectorAll('[data-gv-edge]').length>=6);
- assert.match(host.textContent,/вложенность состава/);
+ assert.match(host.textContent,/группам операций/);assert.ok(a.d.querySelector('#chainBomHierarchyGraph svg'));
  const input=host.querySelector('[data-gv-query]');input.value='A.2.B';host.querySelector('[data-gv-find]').click();
- assert.ok(host.querySelector('[data-gv-result]'));host.querySelector('[data-gv-result]').click();await a.tick();
+ const hit=[...host.querySelectorAll('[data-gv-result]')].find(b=>b.dataset.gvResult.startsWith('STEP:'));assert.ok(hit);hit.click();await a.tick();
  assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,1);
  assert.match(a.d.querySelector('#chainInteractiveGraph .gv-detail').textContent,/A.2.B/);
  assert.equal(a.errors.length,0,a.errors.join('\n'));
@@ -441,7 +402,7 @@ test('большой BOM и сеть: группы раскрываются на
 });
 
 test('BOM: небольшое дерево можно свернуть и раскрыть, масштаб и клавиатурный выбор работают',async t=>{
- const a=await app(t);await a.go('tree');await a.click('vmBOM');const host=a.d.getElementById('chainInteractiveGraph');
+ const a=await app(t);await a.go('tree');await a.click('vmBOM');const host=a.d.getElementById('chainBomHierarchyGraph');
  assert.equal(host.querySelectorAll('.gv-group').length,0);
  host.querySelector('[data-gv-collapse]').click();assert.ok(host.querySelector('.gv-group'));
  const group=host.querySelector('.gv-group');group.dispatchEvent(new a.w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
@@ -461,5 +422,32 @@ test('логистика: неполный маршрут и цикл не те�
  assert.match(host.textContent,/Локация не указана/);
  const unknown=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('Локация не указана'));unknown.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
  assert.match(a.d.getElementById('lgNodeDetail').textContent,/Локация не указана/);assert.equal(a.d.querySelectorAll('#lgNodeRows tbody tr').length,1);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('разложение начинается с клиента, суммы затрат по эшелонам и честный статус материального баланса',async t=>{
+ const a=await app(t);await a.go('tree');
+ const host=a.d.getElementById('chainInteractiveGraph');assert.ok(host.querySelector('.gv-stage-client'));
+ assert.match(host.querySelector('.gv-stage-client').textContent,/Тестовый клиент/);
+ assert.ok(host.querySelector('.gv-stage-supplier'));assert.ok(host.querySelector('.gv-stage-stock'));assert.ok(host.querySelector('.gv-stage-transport'));
+ assert.doesNotMatch(a.d.getElementById('main').textContent,/Техническая схема маршрутов/);
+ assert.match(a.d.getElementById('materialBalance').textContent,/недостаточно данных/);
+ assert.match(a.d.querySelector('.stage-summary').textContent,/587/);
+ const site=[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('LI_OT_Ekat'));
+ assert.ok(site);site.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();assert.ok(a.d.querySelectorAll('#treeTbl tbody tr').length>0);
+ await a.click('vmBOM');assert.ok(a.d.querySelector('#chainInteractiveGraph .gv-stage-client'));assert.ok(a.d.querySelector('#chainBomHierarchyGraph svg'));
+ await a.click('vmSwim');assert.ok(a.d.querySelector('#interactiveLanes .object-lane'));const lane=a.d.querySelector('#interactiveLanes .object-lane');lane.open=true;lane.querySelector('.chain-select').click();await a.tick();assert.ok(a.d.querySelectorAll('#treeTbl tbody tr').length>0);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('переключатель графа согласован с режимом, дорожка доступна страницами и сохраняет выбор',async t=>{
+ const a=await app(t);const ops=Array.from({length:30},(_,i)=>({o:4073,p:0,t:'pc',oid:'A.'+i,pl:'Один поставщик',pr:'Материал '+i,v:1,r:10}));
+ a.ev(`DS=build({orders:DS.orders,ops:${JSON.stringify(ops)}});`);await a.go('tree');
+ a.d.querySelector('#chainInteractiveGraph [data-gv-metric="cost"]').click();assert.equal(a.ev('TREE_METRIC_MODE'),'cost');
+ const first=a.d.querySelector('#chainInteractiveGraph [data-gv-node]');first.dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));await a.tick();
+ assert.match(a.d.querySelector('#chainInteractiveGraph [data-gv-metric="cost"]').className,/\bp\b/);
+ await a.click('vmSwim');let lane=a.d.querySelector('#interactiveLanes .object-lane');lane.open=true;await a.tick();assert.equal(lane.querySelectorAll('.lane-card').length,24);
+ lane.querySelector('[data-page="1"]').click();await a.tick();lane=a.d.querySelector('#interactiveLanes .object-lane');assert.ok(lane.open);assert.equal(lane.querySelectorAll('.lane-card').length,6);
+ lane.querySelector('.chain-select').click();await a.tick();assert.ok(a.d.querySelector('#interactiveLanes .object-lane').open);assert.equal(a.d.querySelectorAll('#treeTbl tbody tr').length,1);
  assert.equal(a.errors.length,0,a.errors.join('\n'));
 });

@@ -197,5 +197,26 @@
     if (r.demand.has(leg.to)) return 'distrib';
     return 'other';
   }
-  root.InplanChain = { TYPES, LABELS, steps, hasActivity, activeSteps, businessTitle, network, routeLayout, hierarchy, costs, roles, layer };
+  // Financial stages form a disjoint partition of source operation costs.
+  // Material volumes at different stages are never added into shipment volume.
+  function breakdown(ops, order = {}) {
+    const defs=[['stock','Запасы и склады'],['transport','Перемещения'],['finished','Производство готовой продукции'],['semi','Производство других материалов / полуфабрикатов'],['supplier','Поставщики / закупка'],['other','Прочие операции']];
+    const stepsAll=activeSteps(ops), stages=defs.map(([id,title])=>({id,title,steps:[],cost:0,materials:new Map()}));
+    const byId=new Map(stages.map(x=>[x.id,x]));
+    for(const step of stepsAll){
+      const id=step.type==='stock'?'stock':step.type==='movement'?'transport':step.type==='production'?(!order.prod||!step.pr?'other':step.pr===order.prod?'finished':'semi'):step.type==='procurement'?'supplier':'other';
+      const stage=byId.get(id);stage.steps.push(step);stage.cost+=step.cost;
+      const name=step.pr||'Материал не указан';stage.materials.set(name,(stage.materials.get(name)||0)+step.v);
+    }
+    const detail=sum(ops,o=>o.cost), residual=n(order.cost)-detail;
+    return {stages:stages.filter(x=>x.steps.length),detail,residual,orderCost:n(order.cost),
+      // These are separate reported facts, not an equation or inferred allocation.
+      demandFacts:order.prod&&order.loc?{
+        incoming:sum(stepsAll.filter(s=>s.type==='movement'&&s.pr===order.prod&&s.to===order.loc),s=>s.v),
+        production:sum(stepsAll.filter(s=>s.type==='production'&&s.pr===order.prod&&s.pl===order.loc),s=>s.v),
+        procurement:sum(stepsAll.filter(s=>s.type==='procurement'&&s.pr===order.prod&&(s.pl||s.vd)===order.loc),s=>s.v),
+        stock:sum(stepsAll.filter(s=>s.type==='stock'&&s.pr===order.prod&&s.pl===order.loc),s=>s.v)
+      }:null};
+  }
+  root.InplanChain = { TYPES, LABELS, steps, hasActivity, activeSteps, businessTitle, network, routeLayout, hierarchy, costs, roles, layer, breakdown };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
