@@ -67,8 +67,8 @@ test('старые бизнес-колонки: реальная тополог�
  const p=G.project(m,state(),{classicStages:true}),v=G.layout(p,{classicStages:true});
  const n=Object.fromEntries(v.nodes.map(x=>[x.key,x]));
  assert.ok(n.clientSite.x<n.factory.x&&n.factory.x<n.other.x&&n.other.x<n.supplier.x);
- assert.ok(n.clientSite.y>=192,'карточка клиента не перекрывает объект спроса');
- assert.deepEqual(v.columns.map(c=>c.title),['Клиент и отгрузка','Выпуск / запасы','Другие объекты','Поставщики / закупка']);
+ assert.ok(n.clientSite.y>=v.context.y+v.context.h,'карточка клиента не перекрывает объект спроса');
+ assert.deepEqual(v.columns.map(c=>c.title),['1. Клиент и отгрузка','2. Выпуск / запасы','3. Другие объекты','4. Поставщики / закупка']);
  assert.deepEqual(v.edges.map(e=>[e.source.key,e.target.key]),m.edges.map(e=>[e.from,e.to]));
  assert.equal(v.edges.flatMap(e=>e.originals).length,5);
 });
@@ -77,8 +77,37 @@ test('клиент показан отдельно даже без объект�
  const m=graph([...Array.from({length:30},(_,i)=>'S'+i),'target'],Array.from({length:30},(_,i)=>['S'+i,'target']));
  m.nodes.forEach(n=>n.classicLevel=n.key==='target'?1:3);
  const s=state(),p=G.project(m,s,{classicStages:true}),v=G.layout(p,{classicStages:true});
- assert.equal(v.columns[0].title,'Клиент и отгрузка');assert.equal(v.mapping.size,31);
+ assert.equal(v.columns[0].title,'1. Клиент и отгрузка');assert.equal(v.mapping.size,31);
  assert.equal(v.edges.flatMap(e=>e.originals).length,30);assert.ok(v.nodes.some(n=>n.group));
  assert.ok(v.nodes.every(n=>n.x>v.columns[0].x));
  s.force.add('S29');assert.ok(G.project(m,s,{classicStages:true}).nodes.some(n=>n.key==='S29'));
+});
+
+test('геометрия 30 ноября: узкие карточки распределяются по высоте без обрезания петель',()=>{
+ const m=graph(['client','factoryA','factoryB','supplier'],[['supplier','supplier'],['factoryA','factoryB']]);
+ m.nodes.forEach((n,i)=>{n.classicLevel=[0,1,1,3][i]});
+ const v=G.layout(G.project(m,state(),{classicStages:true}),{classicStages:true,availableWidth:1100});
+ assert.equal(v.context.w,184);assert.equal(v.context.h,48);assert.ok(v.height>=620);
+ const [a,b]=v.nodes.filter(n=>n.classicLevel===1);assert.equal(a.x,b.x);assert.ok(b.y-a.y>150);
+ assert.ok(Math.abs((a.y+b.y+a.h)/2-(v.height/2+10))<1);
+ const supplier=v.nodes.find(n=>n.key==='supplier');assert.ok(v.width>=supplier.x+supplier.w+190);
+ assert.equal(v.edges.length,2);
+});
+
+test('логистические ленты: толщина зависит от объёма, сохраняются нулевые и обратные потоки',()=>{
+ assert.equal(G.flowWidth(0,100),2);assert.equal(G.flowWidth(100,100),18);
+ assert.ok(G.flowWidth(10,100)<G.flowWidth(80,100));assert.equal(G.flowWidth(-50,100),9);
+ assert.ok(Number.isFinite(G.flowWidth(0,0)));
+ const m=graph(['A','B','C'],[['A','B'],['B','A'],['C','C']]);
+ const v=G.layout(G.project(m,state()),{flow:true,availableWidth:1100});
+ assert.deepEqual(v.edges.map(e=>[e.source.key,e.target.key]),[['A','B'],['B','A'],['C','C']]);
+ assert.ok(v.width>=v.nodes.find(n=>n.key==='C').x+184+190);
+});
+
+test('BOM: первоначальный обзор раскрывает первые уровни, остальное сохраняется в ветвях',()=>{
+ const names=['root',...Array.from({length:70},(_,i)=>'part'+i)],m={...graph(names,names.slice(1).map(k=>['root',k])),bom:true},s=state();
+ let v=G.projectBom(m,s,{previewBom:true});assert.equal(v.mapping.size,71);
+ assert.equal(v.nodes.filter(n=>!n.group).length,4);const group=v.nodes.find(n=>n.group);assert.ok(group&&group.members.length===67);
+ s.expanded.add(group.key);v=G.projectBom(m,s,{previewBom:true});assert.equal(v.nodes.filter(n=>!n.group).length,7);
+ s.expanded.clear();s.bomCollapsed=true;v=G.projectBom(m,s,{previewBom:true});assert.equal(v.nodes.filter(n=>!n.group).length,1);
 });

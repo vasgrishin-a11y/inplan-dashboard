@@ -20,3 +20,24 @@
 .gv-classic .gv-node .gv-node-accent,.gv-classic .gv-context-accent{fill:#5875d5;stroke:none}
 .gv-classic .gv-stage-stock .gv-node-accent{fill:#118b7a}.gv-classic .gv-stage-finished .gv-node-accent{fill:#7658c9}.gv-classic .gv-stage-semi .gv-node-accent{fill:#c58214}.gv-classic .gv-stage-supplier .gv-node-accent{fill:#d66a35}.gv-classic .gv-stage-other .gv-node-accent{fill:#6f819e}
 .gv-classic .gv-card{gap:3px}.gv-classic .gv-card strong{-webkit-line-clamp:2}.gv-classic .gv-card small{font-size:10px;color:var(--scp-text-2)}.gv-classic .gv-card span{font-size:11px}.gv-classic .gv-group rect:first-of-type{stroke-dasharray:6 3}.gv-classic .gv-context .gv-card small{color:var(--scp-text-2);font-weight:700}
+/* Сверено с отрисовкой версии 30.11: белое поле, компактные карточки и две линии текста. */
+.gv-svg.gv-classic{height:620px;background:var(--scp-surface);border-color:transparent}
+.gv-classic .gv-column{font-size:14px;font-weight:700;fill:var(--scp-text-2)}
+.gv-classic .gv-node>rect:first-of-type,.gv-classic .gv-context>rect:first-of-type{fill:var(--scp-surface);stroke:var(--scp-n-300);stroke-width:1}
+.gv-classic .gv-node.gv-constrained>rect:first-of-type{stroke:#ff8c00;stroke-width:1.5}
+.gv-classic .gv-node:hover>rect:first-of-type,.gv-classic .gv-node:focus>rect:first-of-type,.gv-classic .gv-node.gv-selected>rect:first-of-type{stroke:var(--scp-brand,#4769ff);stroke-width:2}
+.gv-classic .gv-card{gap:0}.gv-classic .gv-card strong{font-size:12px;line-height:16px;white-space:nowrap;display:block;text-overflow:ellipsis;overflow:hidden}.gv-classic .gv-card span{font-size:10px;line-height:14px;margin-top:0}
+.gv-classic .gv-node .gv-node-accent,.gv-classic .gv-context-accent{fill:#1451ff;stroke:none}
+.gv-classic .gv-stage-finished .gv-node-accent{fill:#00576a}.gv-classic .gv-stage-semi .gv-node-accent{fill:#a5246c}.gv-classic .gv-stage-supplier .gv-node-accent{fill:#f09135}.gv-classic .gv-stage-stock .gv-node-accent{fill:#1b1b63}.gv-classic .gv-stage-other .gv-node-accent{fill:#6f74ff}
+.gv-classic .gv-link{stroke:#1451ff;stroke-width:1.8}.gv-classic .gv-edge-intermediate .gv-link{stroke:#d86ca6;stroke-width:1.4;stroke-dasharray:4 3}
+.gv-classic .gv-edge:hover .gv-link,.gv-classic .gv-edge:focus .gv-link,.gv-classic .gv-edge.gv-selected .gv-link{stroke:#4769ff;stroke-width:2.5;stroke-dasharray:none}
+.gv-classic .gv-edge-value{font-size:10px}.gv-classic .gv-cap-badge rect{fill:#ff0017;stroke:none}.gv-classic .gv-cap-badge text{fill:#fff;font:700 10px Manrope,Arial,sans-serif}
+[data-theme="dark"] .gv-classic .gv-stage-finished .gv-node-accent{fill:#5ee2ff}[data-theme="dark"] .gv-classic .gv-stage-semi .gv-node-accent{fill:#e16ba8}[data-theme="dark"] .gv-classic .gv-stage-stock .gv-node-accent{fill:#6f74ff}[data-theme="dark"] .gv-classic .gv-link{stroke:#88a7ff}[data-theme="dark"] .gv-classic .gv-edge-intermediate .gv-link{stroke:#e58cbd}
+.gv-classic .gv-node .gv-cap-badge>rect:first-of-type{fill:#ff0017;stroke:none}
+/* Потоки логистики в стиле исходной Sankey-схемы; толщина зависит от оборота. */
+.gv-svg.gv-flow{height:620px}
+.gv-flow .gv-link{opacity:.62}.gv-flow .gv-edge:hover .gv-link,.gv-flow .gv-edge:focus .gv-link,.gv-flow .gv-edge.gv-selected .gv-link{opacity:1;filter:brightness(1.1)}
+.gv-flow .gv-edge-label{fill:var(--scp-surface);stroke:var(--scp-line)}
+.gv-flow .gv-edge-value{font-size:9px;fill:var(--scp-text-2)}
+.gv-flow .gv-hit{stroke-width:24}
+[data-theme="dark"] .gv-classic .gv-stage-client .gv-node-accent,[data-theme="dark"] .gv-classic .gv-stage-transport .gv-node-accent{fill:#88a7ff}

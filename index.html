@@ -4366,8 +4366,8 @@ function tabLG(){
     <div class="card w">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px">
         <div>
-          <h3>Интерактивная логистическая сеть</h3>
-          <div class="sub" style="margin-bottom:0">Выберите контур и транспорт, затем объект или конкретный маршрут. Стоимость перевозок отделена от закупки, производства и stock. Объёмы плеч — оборот, не уникальная отгрузка.</div>
+          <h3>Потоки сети: откуда и куда</h3>
+          <div class="sub" style="margin-bottom:0">Толщина ленты отражает объём плеча. Выберите контур и транспорт, затем объект или маршрут. Стоимость перевозок отделена от закупки, производства и stock. Объёмы плеч — оборот, не уникальная отгрузка.</div>
         </div>
         <div class="seg">
           <button class="btn ${LG_FLOW_LAYER==='distrib'?'p':''}" id="lgLayerDistrib">🚚 К локациям спроса</button>
@@ -4489,7 +4489,7 @@ function tabLG(){
     };
     document.querySelectorAll('.lg-business-node').forEach(b=>b.onclick=()=>onNodeClick(b.dataset.lgNode));
     InplanGraph.mount($('#lgInteractiveGraph'),lgGraphModel,{
-      stateKey:'logistics',selectedKey:LG_GRAPH_NODE_KEY||LG_ROUTE_KEY,
+      stateKey:'logistics',flow:true,selectedKey:LG_GRAPH_NODE_KEY||LG_ROUTE_KEY,
       describe:e=>describeLogisticsGraph(e),
       onNode:n=>{LG_GRAPH_NODE_KEY=n.key;LG_ROUTE_KEY=null;render()},
       onEdge:e=>{LG_GRAPH_NODE_KEY=null;LG_ROUTE_KEY=e.key;render()},
@@ -6183,13 +6183,14 @@ function drawTreeEdges(x,edges,lineage,isCost,c=null){
     const hl=lineage?lineage.activeEdgeIdxs.has(idx):false;
     const dim=lineage?!hl:false;
     const sameColumn=Math.abs(e.from.x-e.to.x)<1;
-    const sx=e.from.x,sy=e.from.y+e.from.h/2,ex=e.to.x+e.to.w,ey=e.to.y+e.to.h/2;
+    const backwards=e.to.x<e.from.x;
+    const sx=(backwards&&!sameColumn)?e.from.x:e.from.x+e.from.w,sy=e.from.y+e.from.h/2,ex=(backwards||sameColumn)?e.to.x+e.to.w:e.to.x,ey=e.to.y+e.to.h/2;
     const dx=Math.max(Math.abs(sx-ex)*.48,28);
     const isFinal=(e.to.oid==='A'||e.to._key==='ROOT'||e.to._key==='SW_ROOT'||e.to.tm==='LASTMILE');
     x.beginPath();
     if(e.from===e.to){x.moveTo(ex,ey-10);x.bezierCurveTo(ex+48,ey-54,ex+48,ey+54,ex,ey+10)}
     else if(sameColumn){x.moveTo(ex,sy);x.bezierCurveTo(ex+42,sy,ex+42,ey,ex,ey)}
-    else{x.moveTo(sx,sy);x.bezierCurveTo(sx-dx,sy,ex+dx,ey,ex,ey)}
+    else{x.moveTo(sx,sy);x.bezierCurveTo(sx+(backwards?-dx:dx),sy,ex+(backwards?dx:-dx),ey,ex,ey)}
     if(hl){x.strokeStyle=CH.brand;x.lineWidth=2.2;x.setLineDash([])}
     else if(dim){x.strokeStyle=CH.dim;x.lineWidth=1;x.setLineDash([])}
     else if(isFinal){x.strokeStyle=rgba(isCost?CH.d3:CH.d1,.75);x.lineWidth=1.8;x.setLineDash([])}
@@ -6197,9 +6198,10 @@ function drawTreeEdges(x,edges,lineage,isCost,c=null){
     x.stroke();x.setLineDash([]);
     const aL=hl?7:5,aW=hl?3.5:2.5;
     x.fillStyle=hl?CH.brand:(dim?CH.dim:(isFinal?(isCost?CH.d3:CH.d1):CH.d2));
-    x.beginPath();x.moveTo(ex,ey);x.lineTo(ex+aL,ey-aW);x.lineTo(ex+aL-1.2,ey);x.lineTo(ex+aL,ey+aW);
+    const arrowDir=(backwards||sameColumn)?1:-1;
+    x.beginPath();x.moveTo(ex,ey);x.lineTo(ex+arrowDir*aL,ey-aW);x.lineTo(ex+arrowDir*(aL-1.2),ey);x.lineTo(ex+arrowDir*aL,ey+aW);
     x.closePath();x.fill();
-    const hasVal=isCost?Number.isFinite(e.cost):(e.vol>0);
+    const hasVal=e.showValue||(isCost?Number.isFinite(e.cost):(e.vol>0));
     if(!e.structural&&(isFinal||hl||e.from._isGroup||e.showValue)&&!dim&&hasVal){
       const my=(sy+ey)/2-12+(e.labelOffset||0);
       const value=isCost?(e.cost>=1e6?mln(e.cost)+' ₽':nf(e.cost)+' ₽'):(nf(e.vol,e.vol<10?2:1)+' т');
@@ -6363,13 +6365,22 @@ function treeGraphModel(ops,ord,mode=TREE_VIEW_MODE){
       n.color=n.group?CH.dim:({production:CH.d3,procurement:CH.d4,stock:CH.d6,movement:CH.d1}[n.type]||CH.d2);
     });
   }else{
-    const nodes=InplanChain.activeSteps(active).map(s=>({...s,
-      title:s.pr||'Материал не указан',
-      lane:s.type==='movement'?`${s.fr||'не указано'} → ${s.to||'не указано'}`:(s.pl||s.vd||'Локация не указана'),
-      sub:isCost?`${mln(s.cost)} ₽`:`${nf(s.v,1)} т`,
-      extra:[InplanChain.LABELS[s.type]||s.type,s.type==='movement'?s.tm:s.rs].filter(Boolean).join(' · '),tip:chainStepTip(s),
-      color:({production:CH.d3,procurement:CH.d4,stock:CH.d6,movement:CH.d1}[s.type]||CH.d2)}));
-    model={nodes,edges:[]};
+    // Дорожка — реальный объект; операции в ней располагаются по типам.
+    // Связи строятся только между объектами по movement, не между
+    // неподтверждёнными входами и выходами производственных операций.
+    const graph=makeOrderGraph(active,ord,'stages'),nodes=[];
+    graph.nodes.forEach(site=>{
+      nodes.push({...site,laneId:site.key,lane:site.title,col:site.classicLevel,_anchor:true,
+        sub:site.role,extra:'',tip:`<b>Объект: ${esc(site.title)}</b>`+site.details.map(d=>'<br>'+esc(d)).join(''),
+        color:site.stage==='finished'?CH.d3:site.stage==='semi'?CH.d2:site.stage==='supplier'?CH.d4:site.stage==='stock'?CH.d6:CH.d1});
+      site.local.forEach(step=>{
+        const col=step.type==='production'?(ord.prod&&step.pr===ord.prod?1:2):step.type==='procurement'?3:site.classicLevel;
+        nodes.push({...step,laneId:site.key,lane:site.title,col,title:step.pr||'Материал не указан',
+          sub:(InplanChain.LABELS[step.type]||step.type)+' · '+(isCost?mln(step.cost)+' ₽':nf(step.v,1)+' т'),
+          extra:'',tip:chainStepTip(step),color:({production:CH.d3,procurement:CH.d4,stock:CH.d6}[step.type]||CH.d2)});
+      });
+    });
+    model={nodes,edges:graph.edges};
   }
   model.nodes.forEach(n=>{n._key=n.key;n.id=n.key;n._noAutoCapacity=true;n._capacityInfo=chainCapacityInfo(n.rows||[],ord)});
   return model;
@@ -6381,16 +6392,18 @@ function treeDiagramLayout(model,mode,width){
   const top=mode==='stages'?Math.max(52,parallel*12+38):52;
   const rowStep=mode==='stages'?Math.max(96,parallel*24+40):96;
   if(mode==='swimlanes'){
-    const lanes=new Map();model.nodes.forEach(n=>{if(!lanes.has(n.lane))lanes.set(n.lane,[]);lanes.get(n.lane).push(n)});
-    const cols=Math.max(1,Math.floor((width-184)/(nodeW+gap)));let y=top;
-    const laneMeta=[];
-    lanes.forEach((nodes,title)=>{
-      const rows=Math.ceil(nodes.length/cols),height=rows*(nodeH+18)+18;
-      laneMeta.push({title,y,h:height});
-      nodes.forEach((n,i)=>{n.x=174+(i%cols)*(nodeW+gap);n.y=y+10+Math.floor(i/cols)*(nodeH+18);n.w=nodeW;n.h=nodeH});
+    const lanes=new Map();model.nodes.forEach(n=>{if(!lanes.has(n.laneId))lanes.set(n.laneId,[]);lanes.get(n.laneId).push(n)});
+    const ordered=[...lanes.values()].sort((a,b)=>((a.find(n=>n._anchor)?.col??2)-(b.find(n=>n._anchor)?.col??2))||(a[0].lane||'').localeCompare(b[0].lane||'','ru',{numeric:true}));
+    const w=Math.max(width,1110),left=170,colW=(w-left-24)/4,cardW=Math.min(190,colW-18),cardH=42;
+    let y=58;const laneMeta=[];
+    ordered.forEach(nodes=>{
+      const colCounts=[0,0,0,0];nodes.forEach(n=>colCounts[Math.max(0,Math.min(3,n.col||0))]++);
+      const height=Math.max(68,maxOf(colCounts,n=>n)*(cardH+8)+18),row=[0,0,0,0];
+      laneMeta.push({title:nodes[0].lane,y,h:height});
+      nodes.forEach(n=>{const col=Math.max(0,Math.min(3,n.col||0));n.x=left+col*colW+(colW-cardW)/2;n.y=y+8+row[col]++*(cardH+8);n.w=cardW;n.h=cardH});
       y+=height;
     });
-    return {w:Math.max(width,390),h:Math.max(240,y+26),lanes:laneMeta};
+    return {w,h:Math.max(240,y+26),lanes:laneMeta,headers:['Объекты спроса','Выпуск / запас','Другие объекты','Поставщики / закупка'].map((title,i)=>({title,x:left+(i+.5)*colW}))};
   }
   const cols=new Map();model.nodes.forEach(n=>{if(!cols.has(n.col))cols.set(n.col,[]);cols.get(n.col).push(n)});
   const count=Math.max(1,cols.size),w=Math.max(width,count*230+pad*2),colW=(w-pad*2)/count;
@@ -6407,7 +6420,8 @@ function drawChainDiagram(g,ops,ord,mode){
   if(!model.nodes.length){x.fillStyle=CH.axis;x.textAlign='center';x.font='13px '+FNT;
     x.fillText('Нет операций выбранного типа для этого заказа',w/2,h/2);bind(c);return}
   x.fillStyle=CH.sub;x.textAlign='left';x.textBaseline='top';x.font='11px '+FNT;
-  x.fillText(mode==='stages'?'Объекты и фактические маршруты · перевозки на связях':mode==='bom'?'Состав пополнения · вложенность операций, не хронология':'Операции по объектам и маршрутам · порядок карточек не означает хронологию',26,16);
+  if(mode!=='swimlanes')x.fillText(mode==='stages'?'Объекты и фактические маршруты · перевозки на связях':'Состав пополнения · вложенность операций, не хронология',26,16);
+  if(layout.headers){x.fillStyle=CH.lab;x.font='600 11px '+FNT;x.textAlign='center';layout.headers.forEach(h=>x.fillText(h.title,h.x,22))}
   layout.lanes.forEach((l,i)=>{
     x.fillStyle=i%2?CH.pane:CH.surf;x.fillRect(16,l.y,w-32,l.h);
     x.fillStyle=CH.lab;x.font='600 10px '+FNT;x.textAlign='left';
@@ -6416,7 +6430,7 @@ function drawChainDiagram(g,ops,ord,mode){
   });
   const nodeMap=new Map(model.nodes.map(n=>[n.key,n]));
   const edges=model.edges.map(e=>({...e,from:nodeMap.get(e.from),to:nodeMap.get(e.to),vol:e.v||0,
-    showValue:mode==='stages',label:e.tm||'',structural:mode==='bom'}));
+    showValue:mode==='stages'||mode==='swimlanes',label:e.tm||'',structural:mode==='bom'}));
   const parallel=new Map();edges.forEach(e=>{const k=JSON.stringify([e.from.key,e.to.key]);if(!parallel.has(k))parallel.set(k,[]);parallel.get(k).push(e)});
   parallel.forEach(list=>list.forEach((e,i)=>{e.labelOffset=(i-(list.length-1)/2)*24}));
   const selectedEdge=edges.find(e=>e.key===TREE_FOCUSED_KEY);
@@ -6920,7 +6934,7 @@ function makeOrderGraph(ops,ord,mode){
   const stageOf=s=>s.type==='production'?(!ord.prod||!s.pr?'other':s.pr===ord.prod?'finished':'semi'):s.type==='procurement'?'supplier':s.type==='stock'?'stock':s.type==='movement'?'transport':'other';
   if(bom){
     const nodes=m.nodes.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,stage:n.group?'other':stageOf(n),capacity:chainCapacityInfo(n.rows,ord),role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
-      search:[n.oid,n.pr,n.fr,n.to,n.pl,n.vd].join(' '),metric:n.group?'Затраты включают потомков':n.v?nf(n.v,2)+' т · объём шага':'Без объёма',
+      shortTitle:n.group?('Состав · '+[...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')):(n.pr||n.title),search:[n.oid,n.pr,n.fr,n.to,n.pl,n.vd].join(' '),metric:n.group?'Затраты включают потомков':n.v?nf(n.v,2)+' т · объём шага':'Без объёма',
       details:[n.group?'Структурный узел по ID, не отдельная поставка; вложенные затраты повторно не складываются.':`Объём шага: ${nf(n.v,2)} т`,
         `Затраты: ${nf(n.cost,2)} ₽`,n.rc?`Потребление ресурсов: ${nf(n.rc,2)} (ед. источника)`:'',n.oid?'ID операции: '+n.oid:'',`Исходных строк: ${n.rows.length}`].filter(Boolean)}));
     const byKey=new Map(nodes.map(n=>[n.key,n]));
@@ -6968,7 +6982,7 @@ function makeLogisticsGraph(legs,roles){
     // материализуются только при выборе, не для сотен тысяч маршрутов.
     edges.push({key:l.k,from:from.key,to:to.key,tm:l.tm,label:l.tm||'Транспорт не указан',v:l.v,cost:l.c,leg:l});
   });
-  return {nodes:[...nodes.values()].map(n=>({...n,search:[...n.materials].join(' '),cost:n.inCost+n.outCost,
+  return {nodes:[...nodes.values()].map(n=>({...n,stage:roles.demand.has(n.loc)?'client':roles.suppliers.has(n.loc)?'supplier':roles.plants.has(n.loc)?'finished':roles.warehouses.has(n.loc)?'stock':'transport',search:[...n.materials].join(' '),cost:n.inCost+n.outCost,
     metric:[n.incoming?`Вход ${nf(n.incoming,2)} т`:'',n.outgoing?`выход ${nf(n.outgoing,2)} т`:''].filter(Boolean).join(' · ')||'Без объёма',costMetric:[n.inCost?`Вход ${nf(n.inCost,2)} ₽`:'',n.outCost?`выход ${nf(n.outCost,2)} ₽`:''].filter(Boolean).join(' · ')||'Затраты не оценены / отсутствуют'})),edges};
 }
 function describeLogisticsGraph(item){
@@ -7237,7 +7251,7 @@ function tabTREE(){
           :(TREE_VIEW_MODE==='stages'
           ?'Клиент, выпуск, другие объекты и закупка — в колонках по роли. Стрелки показывают только фактические маршруты; карточка клиента не означает подтверждённую связь с объектом.'
           :TREE_VIEW_MODE==='bom'?'Графическое дерево вложенности операций по ID. Цвет отражает тип операции, вложенность не доказывает рецептуру или физическую поставку. Клик открывает исходные строки.'
-          :TREE_VIEW_MODE==='swimlanes'?'Операции по дорожкам объектов и маршрутов: клик по карточке открывает исходные строки. Расположение не означает хронологию.'
+          :TREE_VIEW_MODE==='swimlanes'?'Дорожки объектов и операции по типам; стрелки — реальные маршруты между объектами, не зависимости между операциями. Клик открывает исходные строки; порядок не означает хронологию.'
           :'Объёмы операций не складываются в объём отгрузки: одни и те же тонны могут проходить несколько шагов. Водопад использует только фактические статьи затрат и явно показывает расхождения с итогами заказа.')}</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -7329,7 +7343,7 @@ function tabTREE(){
       const interactive=makeOrderGraph(curOpsAll,curOrd,TREE_VIEW_MODE);
       InplanGraph.mount($('#chainInteractiveGraph'),interactive,{
         stateKey:'order:'+curOrd.id+':'+TREE_VIEW_MODE+':'+TREE_OP_TYPE_FILTER,
-        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',classicStages:TREE_VIEW_MODE==='stages',orderContext:{customer:curOrd.cl,product:curOrd.prod,shipment:curOrd.sal,cost:curOrd.cost},metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
+        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',compactBom:TREE_VIEW_MODE==='bom',classicStages:TREE_VIEW_MODE==='stages',orderContext:{customer:curOrd.cl,product:curOrd.prod,shipment:curOrd.sal,cost:curOrd.cost},metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
         onNode:n=>{TREE_FOCUSED_KEY=n.key;render()},
         onAction:n=>{if(n.capacity){TREE_FOCUSED_KEY=n.capacity.rs;TREE_VIEW_MODE=n.capacity.isLogistics?'log_res':'prod_res';render()}},
         onEdge:e=>{TREE_FOCUSED_KEY=e.sourceKey||e.key;render()},
