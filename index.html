@@ -2088,7 +2088,7 @@ function build(src){
      чтобы значения из XLSX не могли сформировать теги в контекстах без экранирования
      (тултипы canvas и т.п.). */
   const CLEAN=['loc','prod','cl'];
-  const o=src.orders.map(r=>{const x={...r,chan:String(r.loc).startsWith('Sale_EX')?'EX':'RU'};
+  const o=src.orders.map(r=>{const x={...r,chan:r._demoChan||(String(r.loc).startsWith('Sale_EX')?'EX':'RU')};
     CLEAN.forEach(k=>x[k]=sany(x[k]));
     /* Приоритет заказа — колонка demandtype (marking_demand / demand_coverage).
        Нормализуем в одной точке: сюда приходят XLSX, ClickHouse, встроенный
@@ -4390,6 +4390,7 @@ function tabLG(){
         — маршруты выше и ниже по потоку, а не только ближайшие соседи. Показатели учитывают текущий контур и транспорт внутри показанной цепочки заказов.
         <a id="lgChainClear" class="tbar-link">снять выделение</a></div>`:''}
       <div id="lgInteractiveGraph"></div>
+      ${logisticsStageTotalsHTML(legs)}
       <details><summary>Обзор объектов и итогов (дополнительно)</summary>${logisticsBusinessHTML(legs,networkRoles,contextOrders)}</details>
       <details id="lgTechnical"><summary>Техническая сеть маршрутов (дополнительно)</summary>
       <div class="flow-tools" role="group" aria-label="Вид графа потоков">
@@ -6913,7 +6914,9 @@ function makeOrderGraph(ops,ord,mode){
   const active=treeActiveOps(ops),bom=mode==='bom',m=bom?InplanChain.hierarchy(active):InplanChain.businessNetwork(active,ord);
   const stageOf=s=>s.type==='production'?(!ord.prod||!s.pr?'other':s.pr===ord.prod?'finished':'semi'):s.type==='procurement'?'supplier':s.type==='stock'?'stock':s.type==='movement'?'transport':'other';
   if(bom){
-    const nodes=m.nodes.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,stage:n.group?'other':stageOf(n),capacity:chainCapacityInfo(n.rows,ord),role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
+    const connected=new Set(m.edges.flatMap(e=>[e.from,e.to]));
+    const visible=m.edges.length?m.nodes.filter(n=>connected.has(n.key)||n.group||n.pr!==ord.prod||n.type!=='movement'||n.to!==ord.loc):m.nodes;
+    const nodes=visible.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,stage:n.group?'other':stageOf(n),capacity:chainCapacityInfo(n.rows,ord),role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
       shortTitle:n.group?('Состав · '+[...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')):(n.pr||n.title),search:[n.oid,n.pr,n.fr,n.to,n.pl,n.vd].join(' '),metric:n.group?'Затраты включают потомков':n.v?nf(n.v,2)+' т · объём шага':'Без объёма',
       details:[n.group?'Структурный узел по ID, не отдельная поставка; вложенные затраты повторно не складываются.':`Объём шага: ${nf(n.v,2)} т`,
         `Затраты: ${nf(n.cost,2)} ₽`,n.rc?`Потребление ресурсов: ${nf(n.rc,2)} (ед. источника)`:'',n.oid?'ID операции: '+n.oid:'',`Исходных строк: ${n.rows.length}`].filter(Boolean)}));
@@ -6925,14 +6928,16 @@ function makeOrderGraph(ops,ord,mode){
     if(n.key.startsWith('ORDER:'))return {...n,costMetric:nf(ord.cost,2)+' ₽',capacity:null,capacities:[]};
     const types=[...new Set(n.local.map(s=>InplanChain.LABELS[s.type]||s.type))];if(ord.loc&&n.loc===ord.loc)types.push('Локация спроса');const role=types.join(' · ')||'Транзит / приёмка';
     const localTypes=n.local,primary=localTypes.find(s=>s.type==='production'&&ord.prod&&s.pr===ord.prod)||localTypes.find(s=>s.type==='production')||localTypes.find(s=>s.type==='procurement')||localTypes.find(s=>s.type==='stock');
-    const capacities=chainCapacityInfos(n.rows,ord);
-    return {...n,shortTitle:[...new Set(n.local.map(s=>s.pr).filter(Boolean))].sort((a,b)=>Number(b===ord.prod)-Number(a===ord.prod)).join(' · ')||'Транзит / приёмка',role,classicLevel:n.classicLevel,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:capacities[0]||null,capacities,search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice().sort((a,b)=>Number(b.pr===ord.prod&&!!ord.prod)-Number(a.pr===ord.prod&&!!ord.prod)).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
+    const capacities=chainCapacityInfos(n.rows,ord),metrics=new Map(),priority={production:3,procurement:2,stock:1};
+    for(const step of n.local){if(!step.v)continue;const key=step.pr||'Материал не указан',rank=priority[step.type]||0,old=metrics.get(key);if(!old||rank>old.rank)metrics.set(key,{rank,v:step.v,count:1});else if(rank===old.rank){old.v+=step.v;old.count++}}
+    const materialMetrics=[...metrics].sort((a,b)=>Number(b[0]===ord.prod)-Number(a[0]===ord.prod)).slice(0,2).map(([pr,item])=>pr+': '+nf(item.v,2)+' т'+(item.count>1?' · оборот операций':''));
+    return {...n,shortTitle:[...new Set(n.local.map(s=>s.pr).filter(Boolean))].sort((a,b)=>Number(b===ord.prod)-Number(a===ord.prod)).join(' · ')||'Транзит / приёмка',role,classicLevel:n.classicLevel,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:capacities[0]||null,capacities,search:n.local.map(s=>s.pr).join(' '),metric:materialMetrics.length?materialMetrics.join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
       details:[`Локальные затраты без перевозок: ${nf(n.cost,2)} ₽`,...n.local.map(s=>`${InplanChain.LABELS[s.type]||s.type} · ${s.pr||'Материал не указан'} · ${nf(s.v,2)} т · ${nf(s.cost,2)} ₽${s.rc?' · ресурсы '+nf(s.rc,2):''}`),`Исходных строк: ${n.rows.length}`]};
   });
   const byKey=new Map(m.nodes.map(n=>[n.key,n]));
   return {nodes,edges:m.edges.map(e=>({...e,capacity:chainCapacityInfo(e.rows,ord),label:e.inferred?'Предположительная связь':[e.tm||'Перемещение',e.pr].filter(Boolean).join(' · '),
     title:(byKey.get(e.from)?.title||'—')+' → '+(byKey.get(e.to)?.title||'—'),
-    details:e.inferred?e.details:[`Материал: ${e.pr||'не указан'}`,`Транспорт: ${e.tm||'не указан'}`,`Оборот: ${nf(e.v,2)} т`,`Затраты: ${nf(e.cost,2)} ₽`,`Исходных строк: ${e.rows.length}`]}))};
+    details:e.inferred?e.details:[...(e.orderDestination?[`Перемещение к локации спроса: ${ord.loc||'не указана'}`]:[]),`Материал: ${e.pr||'не указан'}`,`Транспорт: ${e.tm||'не указан'}`,`Оборот: ${nf(e.v,2)} т`,`Затраты: ${nf(e.cost,2)} ₽`,`Исходных строк: ${e.rows.length}`]}))};
 }
 function stageTotalsHTML(ops,ord){
   const graph=InplanChain.businessNetwork(ops,ord),sites=new Map(graph.nodes.filter(n=>n.loc).map(n=>[n.loc,n]));
@@ -6947,12 +6952,11 @@ function stageTotalsHTML(ops,ord){
   const labels=['Заказ и склад','Производство ГП','Полуфабрикаты','Закупки сырья'];
   return `<section class="order-cost-strip" aria-label="Себестоимость заказа"><div class="cost-strip-total"><span>Себестоимость заказа</span><strong>${mln(ord.cost)} ₽</strong>${warn?`<span class="cost-warning" tabindex="0" title="Сумма операций: ${nf(c.detail,2)} ₽; себестоимость заказа: ${nf(c.total,2)} ₽. Разница: ${nf(c.residual,2)} ₽; расхождение финансов: ${nf(c.financeGap,2)} ₽">⚠</span>`:''}</div><div class="cost-strip-stages">${totals.map((v,i)=>`<div><span>${esc(labels[i])}</span><b>${mln(v)} ₽</b><small>${ord.cost?pc(v/ord.cost):'—'}</small></div>`).join('')}</div></section>`;
 }
-function materialFactsHTML(ops,ord){
-  const facts=InplanChain.breakdown(treeActiveOps(ops),ord).demandFacts;
-  const lines=facts?[['Перемещения в локацию спроса',facts.incoming],['Производство в локации спроса',facts.production],['Закупка в локации спроса',facts.procurement],['Операции запаса в локации спроса',facts.stock]].filter(([,v])=>v!==0):[];
-  return `<section class="material-facts" id="materialBalance"><b>Материальный баланс: недостаточно данных для подтверждения</b><div>Спрос: ${nf(ord.dem,2)} т · отгрузка: ${nf(ord.sal,2)} т · продукт: ${esc(ord.prod||'не указан')} · локация: ${esc(ord.loc||'не указана')}</div>
-    ${lines.length?`<div>Отдельные факты по продукту и локации заказа: ${lines.map(([k,v])=>esc(k)+' — '+nf(v,2)+' т').join('; ')}.</div>`:'<div>Подтверждённых операций по продукту и локации заказа в текущем отборе нет.</div>'}
-    <div>Эти показатели могут относиться к одним и тем же тоннам; их нельзя складывать. Для баланса нужны исходные остатки, выпуск и расход компонентов по рецептам, потери и конечные остатки. Связь вложенности ID не подтверждает норму расхода или происхождение отгрузки.</div></section>`;
+function logisticsStageTotalsHTML(legs){
+  const categories=[['inbound','От поставщиков'],['interplant','Межзаводские перевозки'],['distrib','Доставка получателю'],['other','Прочие перемещения']];
+  const amounts=categories.map(([id,title])=>({id,title,vol:S(legs.filter(l=>l.layer===id),l=>l.v),cost:S(legs.filter(l=>l.layer===id),l=>l.c)}));
+  const totalVol=S(legs,l=>l.v),totalCost=S(legs,l=>l.c);
+  return `<section class="order-cost-strip logistics-stage-totals" aria-label="Итоги перемещений по этапам"><div class="cost-strip-total"><span>Всего перевозок</span><strong>${nf(totalVol,2)} т</strong><small>${nf(totalCost,2)} ₽ · оборот плеч</small></div><div class="cost-strip-stages">${amounts.filter(x=>x.vol!==0||x.cost!==0).map(x=>`<div data-logistics-stage="${x.id}"><span>${esc(x.title)}</span><b>${nf(x.vol,2)} т</b><small>${nf(x.cost,2)} ₽${totalCost?` · ${pc(x.cost/totalCost)}`:''}</small></div>`).join('')}</div></section>`;
 }
 function makeLogisticsGraph(legs,roles){
   const nodes=new Map(),edges=[];
@@ -7166,7 +7170,7 @@ function tabTREE(){
     ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`<div class="chain-order-total"><b>Клиент: ${esc(curOrd.cl||'не указан')} · ${esc(curOrd.prod||'Материал не указан')}</b><span>Спрос: ${nf(curOrd.dem,2)} т · отгрузка: ${nf(curOrd.sal,2)} т · себестоимость заказа: ${nf(curOrd.cost,2)} ₽ · локация спроса: ${esc(curOrd.loc||'не указана')}</span></div>
       <div id="chainInteractiveGraph"></div>`:''}
     <div class="chart-xscroll" ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?'hidden':''}><canvas id="treeCanvas" height="480" role="img" aria-label="Цепочка пополнения заказа: операции, объёмы и затраты; исходные строки в реестре ниже"></canvas></div>
-    ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`${stageTotalsHTML(curOpsAll,curOrd)}${materialFactsHTML(curOpsAll,curOrd)}`:''}
+    ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`${stageTotalsHTML(curOpsAll,curOrd)}`:''}
     ${TREE_VIEW_MODE==='waterfall'?`${waterfallBreakdownHTML(curOpsAll,curOrd)}${stageTotalsHTML(curOpsAll,curOrd)}`:''}
     <div class="dq w" id="treeClipWarn" style="display:none;margin-top:8px"></div>
   </div>
@@ -7824,7 +7828,7 @@ async function loadFiles(fileList){
       parsedDemand.capacity = parsedCap;
       DS = build(parsedDemand);
     } else if(parsedCap.length){
-      if(!DS) DS = build(SEED);
+      if(!DS) DS = demoDataset();
       DS.capacity = parsedCap.map(c=>({
         ...c,
         pl: sany(c.pl),
@@ -8241,7 +8245,7 @@ function demoCoverage(ds){
 /* ── Вторая демо-версия: «фокус на маржу» ──
    Вкладка «Сравнение версий» показывает версии плана, поэтому демо-набору нужны
    две сопоставимые версии с полным набором разрезов. Базовая версия — встроенные
-   данные SEED как есть, вторая — тот же портфель после управленческого решения:
+   согласованный демо-портфель на основе SEED, вторая — тот же портфель после управленческого решения:
      • объём перераспределяется в пользу высокомаржинальных позиций (верхняя
        треть по марже на тонну): отгрузка дотягивается до спроса;
      • низкомаржинальные позиции (нижняя треть) отдают объём: растёт дефицит
@@ -8253,8 +8257,37 @@ function demoCoverage(ds){
    Данные синтетические, но связные: sal + unm = dem, rev = sal × price,
    cost = sal × cpt, mar = rev − cost, объёмы операций масштабированы вместе
    с заказом — тождества и DQ-проверки демо-набора сходятся. */
+// Coherent synthetic demonstration: a one-to-one illustrative bill of materials
+// (one tonne of raw material -> one tonne of semi-finished -> one tonne of
+// finished product), no inventory changes or losses. This never touches imports.
+function demoBalancedSource(seed){
+  const names={'Plant_25':'Завод «Север»','Plant_35':'Завод «Восток»','Plant_13':'Завод «Центр»','Plant_18':'Завод «Юг»','Plant_20':'Завод «Запад»','Vendor_1':'Поставщик «Руда»'};
+  const human=code=>names[code]||String(code||'').replace(/^Plant_(\d+)$/, 'Завод №$1').replace(/^Vendor_(\d+)$/, 'Поставщик №$1').replace(/^Sale_RU_(\d+)$/, 'Получатель в России №$1').replace(/^Sale_EX_(\d+)$/, 'Экспортный получатель №$1').replace(/^Dispatch_(RU|EX)_(\d+)$/, 'Распределительный центр №$2').replace(/^Port_(\d+)$/, 'Порт №$1');
+  const orders=seed.orders.map(o=>({...o,_demoChan:String(o.loc).startsWith('Sale_EX')?'EX':'RU',loc:human(o.loc)}));
+  const ops=[];
+  const push=(order,values)=>ops.push({o:order.id,p:order.p,pl:'',pr:'',rs:'',fr:'',to:'',tm:'',v:0,r:0,vd:'',rt:'',dp:1,...values});
+  const factories=[['Plant_18','Plant_18_RES_25'],['Plant_20','Plant_20_RES_29'],['Plant_35','Plant_35_RES_196']];
+  for(const order of orders){
+    const plants=order.id===1?[[human('Plant_25'),'Plant_25_RES_136',1032.53],[human('Plant_35'),'Plant_35_RES_191',2316.07]]:[[human(factories[order.id%factories.length][0]),factories[order.id%factories.length][1],order.sal]];
+    const costPerTon=num(order.cpt),supplier=human('Vendor_1'),semiPlant=human('Plant_13');
+    plants.forEach(([plant,resource,v],i)=>{const id='A.'+(i+1),raw='FCR_1',semi='FRL_02';
+      push(order,{t:'mv',oid:id,pr:order.prod,fr:plant,to:order.loc,tm:'TRUCK',v,r:costPerTon/30});
+      push(order,{t:'st',oid:id+'.2',pl:plant,pr:order.prod,v,r:costPerTon*.02});
+      const resources=resource==='Plant_35_RES_191'?['Plant_35_RES_191','Plant_35_RES_196','Plant_35_RES_188']:[resource];
+      resources.forEach(rs=>push(order,{t:'pd',oid:id+'.1',pl:plant,rs,pr:order.prod,v,r:costPerTon*.25/resources.length,rc:v,rt:'Демо-рецептура: 1 т полуфабриката на 1 т ГП'}));
+      push(order,{t:'mv',oid:id+'.1.1',fr:semiPlant,to:plant,tm:'RAIL',pr:semi,v,r:costPerTon/30});
+      ['Plant_13_RES_20','Plant_13_RES_17'].forEach(rs=>push(order,{t:'pd',oid:id+'.1.1.1',pl:semiPlant,rs,pr:semi,v,r:costPerTon*.1,rc:v,rt:'Демо-рецептура: 1 т сырья на 1 т полуфабриката'}));
+      push(order,{t:'mv',oid:id+'.1.1.1.1',fr:supplier,to:semiPlant,tm:'TRUCK',pr:raw,v,r:costPerTon/30});
+      push(order,{t:'pc',oid:id+'.1.1.1.1.1',pl:supplier,vd:supplier,pr:raw,v,r:costPerTon*.43});
+    });
+  }
+  const capacity=(seed.capacity||[]).map(c=>{const load=S(ops.filter(r=>r.t==='pd'&&r.rs===c.rs&&r.p===c.p),r=>r.v),target=Math.max(.92,c.util||0),avail=load?Math.ceil(Math.max(num(c.avail),load/target)):num(c.avail);return {...c,pl:human(c.pl),norm:avail,avail,load,free:Math.max(0,avail-load),util:avail?load/avail:0}});
+  orders.forEach(o=>{o.cost=S(ops.filter(r=>r.o===o.id),r=>Math.abs(r.r)<=1?0:r.r*r.v);o.cpt=o.sal?o.cost/o.sal:0;o.rev=o.sal*o.price;o.mar=o.rev-o.cost;o.mpt=o.price-o.cpt;o.unm=Math.max(0,o.dem-o.sal)});
+  return {name:seed.name,orders,ops,capacity};
+}
 function demoFocusSrc(){
-  const rows=Array.isArray(SEED.orders)?SEED.orders:[];
+  const base=demoBalancedSource(SEED);
+  const rows=base.orders;
   const mpts=rows.map(o=>num(o.price)-num(o.cpt)).sort((a,b)=>a-b);
   const q=p=>mpts.length?mpts[Math.min(mpts.length-1,Math.max(0,Math.round((mpts.length-1)*p)))]:0;
   const lo=q(0.35),hi=q(0.70);
@@ -8268,7 +8301,7 @@ function demoFocusSrc(){
     return {...o,sal,unm:Math.max(0,dem-sal),
       rev:sal*price,cost:sal*cpt,mar:sal*(price-cpt)};
   });
-  const ops=(SEED.ops||[]).map(r=>{
+  const ops=(base.ops||[]).map(r=>{
     const f=ratio.has(r.o)?ratio.get(r.o):1;
     let rate=num(r.r);
     /* r ≤ 1 — «заглушка» без стоимости (см. build: stub), ставку не трогаем */
@@ -8277,16 +8310,17 @@ function demoFocusSrc(){
       else if(r.t==='pc')rate*=0.96;
       else if(r.t==='st')rate*=1.08;
     }
-    return {...r,v:num(r.v)*f,r:rate};
+    return {...r,v:num(r.v)*f,...(r.rc!==undefined?{rc:num(r.rc)*f}:{}),r:rate};
   });
-  const pdByPlant=(list,pl)=>list.reduce((s,r)=>r.t==='pd'&&r.pl===pl?s+num(r.v):0,0);
-  const capacity=(SEED.capacity||[]).map(c=>{
-    const before=pdByPlant(SEED.ops||[],c.pl)||0, after=pdByPlant(ops,c.pl)||0;
+  const byOrder=new Map();ops.forEach(r=>byOrder.set(r.o,(byOrder.get(r.o)||0)+(Math.abs(r.r)<=1?0:r.r*r.v)));
+  orders.forEach(o=>{o.cost=byOrder.get(o.id)||0;o.cpt=o.sal?o.cost/o.sal:0;o.rev=o.sal*o.price;o.mar=o.rev-o.cost;o.mpt=o.price-o.cpt});
+  const capacity=(base.capacity||[]).map(c=>{
+    const before=S(base.ops.filter(r=>r.t==='pd'&&r.rs===c.rs&&r.p===c.p),r=>r.v), after=S(ops.filter(r=>r.t==='pd'&&r.rs===c.rs&&r.p===c.p),r=>r.v);
     const f=before>0?after/before:1;
     const load=Math.max(0,num(c.load)*f), avail=num(c.avail);
     return {...c,load,free:Math.max(0,avail-load),util:avail>0?load/avail:0};
   });
-  return {name:SEED.name,orders,ops,capacity};
+  return {name:base.name,orders,ops,capacity};
 }
 /* Демо-датасет: заказы (версия «фокус на маржу») + синтезированный агрегат
    покрытия. Помечается _demo: шапка подписывает источник, блоки спроса —
@@ -8302,26 +8336,25 @@ function demoDataset(){
 const DEMO_VERS_KEY='sop_demo_vers_v1';
 function seedDemoVersions(){
   try{
-    if(getVers().length)return false;
-    if(localStorage.getItem(DEMO_VERS_KEY))return false;
-    const base=snap(demoCoverage(build(SEED)));
-    base.name='Демо-набор: металлургия · базовый план';
-    base.demo=true;
-    base.demoSeed=true;   // создана автоматически: рядом с боевыми данными не показывается
-    localStorage.setItem('sop_vers',JSON.stringify([base]));
-    localStorage.setItem(DEMO_VERS_KEY,'1');
-    return true;
+    const versions=getVers(),oldAuto=versions.some(v=>v.demoSeed&&v.demoModelVersion!==2);
+    // Only automatically generated demo snapshots may be refreshed; preserve
+    // every user-saved version and respect a deliberately cleared history.
+    if(!oldAuto&&(versions.length||localStorage.getItem(DEMO_VERS_KEY)))return false;
+    const base=snap(demoCoverage(build(demoBalancedSource(SEED))));
+    base.name='Демо-набор: металлургия · базовый план';base.demo=true;base.demoSeed=true;base.demoModelVersion=2;
+    const next=oldAuto?versions.map(v=>v.demoSeed&&v.demoModelVersion!==2?base:v):[base];
+    localStorage.setItem('sop_vers',JSON.stringify(next));localStorage.setItem(DEMO_VERS_KEY,'1');return true;
   }catch(e){console.warn('Демо-версия для сравнения не создана:',e);return false}
 }
 
 /* стартуем с последнего автосохранения, иначе — на демо-наборе */
 const SAVED=restoreDS();
 if(!SAVED){clearSavedDataset()}
-DS=SAVED?SAVED.ds:demoDataset();
-if(!SAVED){seedDemoVersions()}
+DS=SAVED&&!SAVED.ds._demo?SAVED.ds:demoDataset();
+if(!SAVED||SAVED.ds._demo){seedDemoVersions()}
 render(); /* render() сам вызовет lmSegBuild() для релевантного блока */
 setInterval(expireActiveDatasetIfNeeded,60000);
-if(SAVED){
+if(SAVED&&!SAVED.ds._demo){
   $('#stat').innerHTML=`<span class="pos">Восстановлено автосохранение:</span> ${esc(SAVED.name||DS.name)}${SAVED.ts?' · '+fmtTs(SAVED.ts):''}<br>${DS.orders.length} заказов | ${DS.ops.length} операций`;
   STAT_PIN=true;
 }

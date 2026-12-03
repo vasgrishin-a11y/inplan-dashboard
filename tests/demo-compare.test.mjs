@@ -187,3 +187,10 @@ test('сравнение демо-версий: все графики и таб�
   assert.ok(h.rows >= 5 && h.cols >= 2, `теплокарта ${h.rows}×${h.cols} заполнена`);
   assert.ok(h.changed > 0, 'версии действительно расходятся в разрезе «продукт × период»');
 });
+
+test('обновление автоматической демо-версии не меняет пользовательскую историю',async t=>{
+ const ctx=await loadApp();t.after(ctx.close);
+ ctx.ev(`localStorage.setItem('sop_vers',JSON.stringify([{name:'Сохранено пользователем',id:'user',demo:false},{name:'Старая демо',demoSeed:true,demo:true}]));`);
+ assert.equal(ctx.ev('seedDemoVersions()'),true);
+ const v=JSON.parse(ctx.ev(`localStorage.getItem('sop_vers')`));assert.equal(v[0].name,'Сохранено пользователем');assert.equal(v[0].id,'user');assert.equal(v[1].demoModelVersion,2);assert.equal(v[1].demoSeed,true);
+});
