@@ -25,9 +25,9 @@ const PGX = window.PGX = {
     /* адрес backend-прокси: '' — тот же origin, что и страница (npm start).
        При открытии дашборда со статического хостинга/file:// здесь должен
        быть URL запущенного server.js (например http://host:8080). */
-    backend:'http://localhost:8082',
-    host:'127.0.0.1',
-    port:25432,
+    backend:'http://127.0.0.1:8082',
+    host:'172.29.0.10',
+    port:5432,
     database:'pgs_app_data_db',
     user:'vasily_admin', password:'', ssl:'off',
     /* Ручное соответствие «база ClickHouse → схема PostgreSQL»:
@@ -108,6 +108,14 @@ PGX.restoreSession = function(){
 
 /* ─────────────── 3. API-КЛИЕНТ ─────────────── */
 const LOCAL_BACKEND = 'http://localhost:8082';
+// The browser in a remote preview cannot reach services on the sandbox loopback.
+function isPreviewLoopback(base){
+  if(!base||typeof location==='undefined'||!location.hostname.endsWith('.e2b.app'))return false;
+  try{
+    const host=new URL(base,location.href).hostname.toLowerCase();
+    return host==='localhost'||host==='[::1]'||host==='0.0.0.0'||/^127\./.test(host);
+  }catch(e){return false}
+}
 /* Адрес из настроек (пусто — свой origin). Если автопоиск нашёл рабочий
    backend, пользуемся им: пользователю не нужно знать про поле «Backend». */
 PGX.backendBase = function(){
@@ -139,6 +147,7 @@ PGX.backendCandidates = function(){
 };
 /* GET /api/health: жив ли backend и какой он версии. Никогда не бросает. */
 PGX.health = async function(base){
+  if(isPreviewLoopback(base)) return null;
   const url = (base||'') + '/api/health';
   try{
     const resp = await fetch(url, {method:'GET', headers:{'Accept':'application/json'}});
@@ -180,6 +189,10 @@ PGX.backendHint = function(){
 };
 PGX.api = async function(pathName, body){
   const base = PGX.backendBase();
+  if(isPreviewLoopback(base)){
+    PGX.state.stage = 'backend';
+    throw new Error('В удалённом предпросмотре локальный backend недоступен. Очистите поле Backend для использования сервера страницы или укажите доступный HTTPS-адрес.');
+  }
   const url = base + pathName;
   let resp;
   try{
@@ -229,7 +242,7 @@ PGX.api = async function(pathName, body){
 };
 PGX.connBody = function(){
   const c = PGX.cfg;
-  return { host:c.host, port:Number(c.port)||48235, database:c.database,
+  return { host:c.host, port:Number(c.port)||5432, database:c.database,
            user:c.user, password:c.password, ssl:c.ssl||'auto' };
 };
 
