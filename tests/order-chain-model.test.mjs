@@ -149,3 +149,35 @@ test('эшелоны: мультиресурсный шаг, нулевой та
  const b=C.breakdown([a,{...a,cost:-3}, {...a,oid:'y',v:2,cost:0}],{prod:'P',loc:'B',cost:17});
  assert.equal(b.stages[0].steps.length,2);assert.equal(b.stages[0].cost,17);assert.equal(b.demandFacts.incoming,7);assert.equal(b.residual,0);
 });
+
+test('бизнес-цепочка соединяет компоненты, отделяет предположения от реальных маршрутов',()=>{
+ const ops=[{o:1,p:0,type:'production',oid:'A.1',pl:'P1',pr:'F',v:40,cost:20},{o:1,p:0,type:'production',oid:'A.2',pl:'P2',pr:'F',v:60,cost:30},{o:1,p:0,type:'procurement',oid:'B.1',pl:'V',pr:'S',v:100,cost:10},move('P1','D',{oid:'C',pr:'F',v:40})];
+ const m=C.businessNetwork(ops,{id:1,prod:'F',loc:'D',sal:100,cost:160});const root=m.nodes.find(n=>n.key.startsWith('ORDER:'));
+ assert.equal(root.warning,undefined);assert.equal(m.edges.filter(e=>!e.inferred).length,1);
+ const outputs=m.edges.filter(e=>e.inferred&&e.to===root.key&&e.v>0);assert.deepEqual(outputs.map(e=>e.v).sort((a,b)=>a-b),[40,60]);
+ assert.ok(m.edges.filter(e=>e.inferred).every(e=>e.details.join(' ').toLowerCase().includes('не подтверждает')));
+ const adjacent=new Map(m.nodes.map(n=>[n.key,[]]));m.edges.forEach(e=>{adjacent.get(e.from).push(e.to);adjacent.get(e.to).push(e.from)});
+ const seen=new Set([root.key]),q=[root.key];for(let i=0;i<q.length;i++)for(const k of adjacent.get(q[i]))if(!seen.has(k)){seen.add(k);q.push(k)}
+ assert.equal(seen.size,m.nodes.length);
+ const bad=C.businessNetwork(ops,{id:1,prod:'F',sal:90});assert.ok(bad.nodes.find(n=>n.key.startsWith('ORDER:')).warning.percent>5);
+ const exact=C.businessNetwork(ops,{id:1,prod:'F',sal:100/1.05});assert.equal(exact.nodes.find(n=>n.key.startsWith('ORDER:')).warning,undefined);
+});
+
+test('Парето — минимум позиций до 80%, максимум 10, без отрицательных значений',()=>{
+ assert.equal(C.pareto80([60,25,15].map((value,i)=>({name:String(i),value}))).items.length,2);
+ const r=C.pareto80(Array.from({length:20},(_,i)=>({name:String(i),value:1})));assert.equal(r.items.length,10);assert.equal(r.share,.5);
+ assert.equal(C.pareto80([{value:0},{value:-2}]).items.length,0);
+});
+
+test('расхождение на объекте сравнивается по одному материалу и только выше пяти процентов',()=>{
+ const ops=[move('A','B',{v:100,pr:'M'}),move('B','C',{v:95,pr:'M'}),move('B','D',{v:1000,pr:'OTHER'})];
+ let m=C.businessNetwork(ops,{id:1});assert.equal(m.nodes.find(n=>n.loc==='B').warning,undefined);
+ ops[1].v=94;m=C.businessNetwork(ops,{id:1});assert.equal(m.nodes.find(n=>n.loc==='B').warning.percent,6);
+});
+
+test('выпуск и выход одного материала сравниваются локально, без предупреждений при отсутствии выхода',()=>{
+ const produce={o:1,p:0,type:'production',oid:'P',pl:'A',pr:'M',v:100,cost:1};
+ let model=C.businessNetwork([produce,move('A','B',{v:94,pr:'M'})],{id:1,prod:'M',sal:100});
+ const a=model.nodes.find(n=>n.loc==='A');assert.equal(a.warning.percent,6);assert.match(a.warning.basis,/выпуск/);
+ model=C.businessNetwork([produce],{id:1,prod:'M',sal:100});assert.equal(model.nodes.find(n=>n.loc==='A').warning,undefined);
+});

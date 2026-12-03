@@ -218,5 +218,61 @@
         stock:sum(stepsAll.filter(s=>s.type==='stock'&&s.pr===order.prod&&s.pl===order.loc),s=>s.v)
       }:null};
   }
-  root.InplanChain = { TYPES, LABELS, steps, hasActivity, activeSteps, businessTitle, network, routeLayout, hierarchy, costs, roles, layer, breakdown };
+  // Business overview: real movement legs first, conceptual links only to join
+  // otherwise disconnected components. Such links are never counted as flow.
+  function businessNetwork(ops,order={}) {
+    const graph=network(ops),nodes=graph.nodes,edges=graph.edges.map(e=>({...e,inferred:false}));
+    const orderKey='ORDER:'+JSON.stringify(order.id??'');
+    const root={key:orderKey,title:order.prod||'Заказ',loc:'',role:'Заказ',stage:'client',classicLevel:0,rows:[],local:[],v:n(order.sal),cost:n(order.cost),metric:n(order.sal).toLocaleString('ru-RU',{maximumFractionDigits:2})+' т',details:['Клиент: '+(order.cl||'не указан'),'Отгрузка: '+n(order.sal)+' т','Себестоимость заказа: '+n(order.cost)+' ₽']};
+    const stage=site=>site.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod)?1:site.local.some(s=>s.type==='production')?2:site.local.some(s=>s.type==='procurement')?3:site.loc===order.loc?1:2;
+    nodes.forEach(site=>{site.classicLevel=stage(site)});
+    const all=[root,...nodes],parent=new Map(all.map(x=>[x.key,x.key]));
+    const find=k=>{let v=k;while(parent.get(v)!==v)v=parent.get(v);while(parent.get(k)!==k){const p=parent.get(k);parent.set(k,v);k=p}return v};
+    const join=(a,b)=>{a=find(a);b=find(b);if(a!==b)parent.set(a,b)};
+    edges.forEach(e=>join(e.from,e.to));
+    const add=(from,to,reason)=>{const key='INFERRED:'+JSON.stringify([from.key,to.key]);edges.push({key,from:from.key,to:to.key,inferred:true,v:0,cost:0,rows:[],label:'Предположительная связь',title:from.title+' → '+to.title,details:['Предположительная бизнес-связь: '+reason,'Не подтверждает физическое перемещение, объём или расход компонентов.']});join(from.key,to.key)};
+    const demand=nodes.find(x=>x.loc&&order.loc&&x.loc===order.loc);
+    const finished=nodes.filter(x=>x.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod));
+    if(finished.length){for(const site of finished){add(site,root,'выпуск продукта заказа; распределение отгрузки не подтверждено');const edge=edges[edges.length-1];edge.v=sum(site.local.filter(s=>s.type==='production'&&s.pr===order.prod),s=>s.v);edge.details.push('Выпуск продукта: '+edge.v+' т. Это не доказательство отгрузки с завода.')}}
+    else if(demand)add(demand,root,'локация спроса и заказ');
+    const candidates=finished.length?finished:nodes.filter(x=>x.local.some(s=>s.type==='procurement'&&order.prod&&s.pr===order.prod));
+    const steps=candidates.flatMap(x=>x.local.filter(s=>s.pr===order.prod&&(s.type==='production'||s.type==='procurement')));
+    const total=sum(steps,s=>s.v),expected=n(order.sal);
+    if(steps.length&&expected>0&&Math.abs(total-expected)/expected>0.05+1e-12){root.warning={expected,observed:total,percent:Math.abs(total-expected)/expected*100};root.details.push('Выпуск / закупка продукта: '+total+' т; отгрузка: '+expected+' т. Расхождение более 5%; это не материальный баланс.');}
+    // Index attached components by operation-ID prefixes, avoiding a quadratic
+    // scan on large versions. Matching is suggestive, never proof of a recipe.
+    const components=new Map();for(const site of nodes){const k=find(site.key);if(!components.has(k))components.set(k,[]);components.get(k).push(site)}
+    const rootComponent=find(root.key),prefixIndex=new Map(),byLevel=new Map();
+    const eachPrefix=(site,fn)=>{for(const r of site.rows){const parts=String(r.oid||'').split('.');if(!parts[0])continue;for(let i=1;i<=parts.length;i++)fn(parts.slice(0,i).join('.'),i)}};
+    const remember=site=>{if(!byLevel.has(site.classicLevel))byLevel.set(site.classicLevel,site);eachPrefix(site,p=>{if(!prefixIndex.has(p))prefixIndex.set(p,site)})};
+    (components.get(rootComponent)||[]).forEach(remember);
+    const remaining=[...components].filter(([k])=>k!==rootComponent).map(([,v])=>v).sort((a,b)=>a.reduce((m,x)=>Math.min(m,x.classicLevel),3)-b.reduce((m,x)=>Math.min(m,x.classicLevel),3));
+    for(const component of remaining){
+      let source=component[0],target=null,matchDepth=0;
+      for(const site of component)eachPrefix(site,(prefix,depth)=>{if(depth>matchDepth&&prefixIndex.has(prefix)){matchDepth=depth;source=site;target=prefixIndex.get(prefix)}});
+      if(!target){const level=source.classicLevel;target=byLevel.get(level-1)||byLevel.get(level)||byLevel.get(1)||byLevel.get(2)||byLevel.get(3)}
+      add(source,target||root,matchDepth?'общий префикс ID операций':target?'группировка по ролям заказа':'операция относится к заказу');
+      component.forEach(remember);
+    }
+    // Comparable movements must describe the same material; do not compare
+    // inputs with finished output or imply that turnover is inventory balance.
+    const ins=new Map(),outs=new Map();for(const e of graph.edges){if(!e.pr)continue;const ki=JSON.stringify([e.to,e.pr]),ko=JSON.stringify([e.from,e.pr]);ins.set(ki,(ins.get(ki)||0)+e.v);outs.set(ko,(outs.get(ko)||0)+e.v)}
+    for(const site of nodes){const producedByProduct=new Map();for(const step of site.local)if(step.type==='production'&&step.pr)producedByProduct.set(step.pr,(producedByProduct.get(step.pr)||0)+n(step.v));
+      for(const pr of new Set(site.rows.map(r=>r.pr).filter(Boolean))){
+      const k=JSON.stringify([site.key,pr]),incoming=ins.get(k)||0,outgoing=outs.get(k)||0;
+      const produced=producedByProduct.get(pr)||0;
+      // Compare outgoing turnover with known incoming and production of the same
+      // product. No comparison if there is no outgoing or no comparable source.
+      const a=incoming+produced,b=outgoing;
+      if(a>0&&b>0&&Math.abs(a-b)/a>0.05+1e-12){site.warning={expected:a,observed:b,percent:Math.abs(a-b)/a*100,material:pr,basis:'входящие перемещения + выпуск / исходящие перемещения'};break}
+    }}
+    return {nodes:all,edges};
+  }
+  function pareto80(items) {
+    const sorted=items.filter(x=>n(x.value)>0).slice().sort((a,b)=>n(b.value)-n(a.value));
+    const total=sum(sorted,x=>x.value);let cumulative=0;const selected=[];
+    for(const item of sorted){if(selected.length>=10||cumulative>=total*.8)break;selected.push(item);cumulative+=n(item.value)}
+    return {items:selected,total,cumulative,share:total?cumulative/total:0};
+  }
+  root.InplanChain = { TYPES, LABELS, steps, hasActivity, activeSteps, businessTitle, network, routeLayout, hierarchy, costs, roles, layer, breakdown, businessNetwork, pareto80 };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
