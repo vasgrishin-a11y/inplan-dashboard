@@ -18,7 +18,7 @@ const CHX = window.CHX = {
   cfg:{
     host:'127.0.0.1',
     port:28123, proto:'http', user:'vasily_admin', pass:'',
-    useProxy:false, proxyUrl:'/api/ch',
+    useProxy:true, proxyUrl:'https://127.0.0.1:8443/api/clickhouse/proxy',
     schemas:[], base:'', gran:4,
     detailOrders:2000            // сколько заказов тянуть детально в основную схему
   },
@@ -151,8 +151,16 @@ CHX.loaded = {};
 /* ─────────────── 3. ТРАНСПОРТ ─────────────── */
 function endpoint(){
   const c = CHX.cfg;
-  if(c.useProxy) return c.proxyUrl.replace(/\/+$/,'');
-  return `${c.proto}://${c.host}:${c.port}`;
+  const url=c.useProxy?c.proxyUrl.replace(/\/+$/,''):`${c.proto}://${c.host}:${c.port}`;
+  // A loopback address in the remote preview would point at the user's browser,
+  // not at the sandbox. Do not silently send queries to the wrong machine.
+  if(typeof location!=='undefined'&&location.hostname.endsWith('.e2b.app')){
+    try{const host=new URL(url,location.href).hostname.toLowerCase();
+      if(host==='localhost'||host==='[::1]'||host==='0.0.0.0'||/^127\./.test(host))
+        throw new Error('В предпросмотре локальный адрес ClickHouse недоступен: укажите URL HTTPS-прокси, доступного браузеру.');
+    }catch(e){if(e.message.startsWith('В предпросмотре'))throw e}
+  }
+  return url;
 }
 /* Ограничитель параллельных HTTP-запросов к ClickHouse: не перегружает
    пул сокетов браузера (6 на хост) и лимит max_concurrent_queries_for_user
@@ -2086,7 +2094,7 @@ function drawModal(){
   const prevScroll=(document.getElementById('chmDbList')||{}).scrollTop||0;
   const prevFocusId=(document.activeElement&&document.activeElement.id)||'';
   w.innerHTML = `
-  <div class="chm-h"><span>⚡ Прямое подключение к ClickHouse</span>
+  <div class="chm-h"><span>⚡ Подключение к ClickHouse</span>
     <span class="chm-x" id="chmX">✕</span></div>
   <div class="chm-note">Версия данных — это проект (база вида <code>data_public*</code>).
     После подключения выберите схемы: одна основная (полная детализация) и до нескольких для сравнения.
@@ -2106,7 +2114,7 @@ function drawModal(){
     </select></div>
   ${c.useProxy?`
   <div class="chm-row"><label>URL прокси</label>
-    <input id="chmProxy" type="text" value="${esc(c.proxyUrl)}" placeholder="/api/ch"></div>`:`
+    <input id="chmProxy" type="text" value="${esc(c.proxyUrl)}" placeholder="https://127.0.0.1:8443/api/clickhouse/proxy"></div>`:`
   <div class="chm-row"><label>Хост</label>
     <input id="chmHost" type="text" value="${esc(c.host)}" placeholder="ch.company.ru"></div>
   <div class="chm-row"><label>Порт</label>
@@ -2146,7 +2154,7 @@ function drawModal(){
       запросы <code>/api/pg/*</code> упираются в чужой 404</span></div>
   <div class="chm-row"><label>Хост / Порт</label>
     <input id="pgmHost" type="text" value="${esc(PGX.cfg.host)}" style="flex:1">
-    <input id="pgmPort" type="number" value="${num(PGX.cfg.port)||48235}" style="width:110px;margin-left:8px"></div>
+    <input id="pgmPort" type="number" value="${num(PGX.cfg.port)||5432}" style="width:110px;margin-left:8px"></div>
   <div class="chm-row"><label>База</label>
     <input id="pgmDb" type="text" value="${esc(PGX.cfg.database)}" placeholder="pgs_app_data_db">
     <span class="chm-hint">продуктивная база: <code>pgs_app_data_db</code> — в ней лежат схемы
@@ -2155,7 +2163,7 @@ function drawModal(){
     <input id="pgmUser" type="text" value="${esc(PGX.cfg.user)}" autocomplete="off"
       placeholder="рекомендуется read-only"></div>
   <div class="chm-row"><label>Пароль</label>
-    <input id="pgmPass" type="password" value="${esc(PGX.cfg.password)}" autocomplete="new-password"></div>
+    <input id="pgmPass" type="password" value="${esc(PGX.cfg.password)}" placeholder="Пароль PostgreSQL" autocomplete="new-password"></div>
   <div class="chm-act">
     <select id="pgmSsl">${['auto','off','insecure','strict'].map(v=>
       `<option value="${v}" ${PGX.cfg.ssl===v?'selected':''}>SSL: ${{auto:'авто',off:'выкл',insecure:'без проверки сертификата',strict:'строгий'}[v]}</option>`).join('')}</select>
@@ -2224,8 +2232,7 @@ function drawModal(){
     <span id="chmProg" class="chm-stat"></span>
   </div>`:''}
 
-  <div class="chm-foot">Браузер подключается к серверу напрямую, поэтому на стороне ClickHouse
-    должен быть разрешён CORS для чужих источников. Если страница открыта по HTTPS, хост ClickHouse
+  <div class="chm-foot">${c.useProxy?'Запросы к ClickHouse идут через указанный прокси.':'При прямом подключении на стороне ClickHouse должен быть разрешён CORS для чужих источников.'} Если страница открыта по HTTPS, используемый адрес подключения
     тоже должен отвечать по HTTPS с действующим сертификатом. Используйте аккаунт только с правами чтения.</div>`;
 
   const g = id => document.getElementById(id);
@@ -2279,7 +2286,7 @@ function drawModal(){
     drawModal();
   });
   g('chmX').onclick = g('chmClose').onclick = CHX.closeModal;
-  g('chmMode').onchange = e=>{ sync(); c.useProxy = (e.target.value==='proxy'); drawModal() };
+  g('chmMode').onchange = e=>{ sync(); pgSync(); c.useProxy = (e.target.value==='proxy'); drawModal() };
   g('chmConn').onclick = async ()=>{
     sync(); pgSync(); g('chmStat').innerHTML = 'Подключение…';
     try{

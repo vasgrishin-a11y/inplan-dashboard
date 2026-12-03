@@ -97,7 +97,7 @@ async function loadWithoutBackend(t) {
   const pgUrls = [];
   w.fetch = async (url, opts) => {
     const u = String(url);
-    if (u.includes('/api/')) {
+    if ((u.includes('/api/pg/') || u.includes('/api/health'))) {
       pgUrls.push(u);
       return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
     }
@@ -121,7 +121,7 @@ test('нет backend-прокси: вместо «Not found» — адрес и 
   assert.match(notes, /independent_demand недоступна/, 'фолбэк на demand_coverage объяснён');
   assert.ok(!/PG: Not found/.test(notes), 'чужое «Not found» не показываем как ошибку Postgres: ' + notes);
   assert.match(notes, /нет backend-прокси/, 'названа настоящая причина');
-  assert.match(notes, /localhost:8080/, 'назван адрес, по которому стучались');
+  assert.match(notes, /127\.0\.0\.1:8082/, 'назван адрес, по которому стучались');
   assert.ok(notes.length < 320, 'заметка короткая: «что делать» живёт в значке, а не в тексте');
   assert.ok(pgUrls.some((u) => u.includes('/api/health')), 'backend сначала ищется по /api/health');
 

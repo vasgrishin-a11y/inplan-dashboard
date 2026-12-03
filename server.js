@@ -36,8 +36,8 @@ const express = require('express');
 const { Pool } = require('pg');
 
 const PG_DEFAULTS = {
-  host: '127.0.0.1',
-  port: 25432,
+  host: '172.29.0.10',
+  port: 5432,
   database: 'pgs_app_data_db'       // точное имя продуктивной базы (владелец, 2026-10)
 };
 /* Фактическое имя таблицы в PostgreSQL — independent_demand. Старое слитное

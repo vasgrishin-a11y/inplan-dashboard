@@ -145,7 +145,7 @@ async function loadCH(withMS, opts = {}) {
   const route = makeRoute(withMS, opts);
   w.fetch = async (url, reqOpts) => {
     const u = String(url);
-    if (opts.mockPg && u.includes('/api/')) {
+    if (opts.mockPg && (u.includes('/api/pg/') || u.includes('/api/health'))) {
       const data = u.includes('/api/health')
         ? { ok: true, service: 'inplan-dashboard-pg-proxy', api: 1, endpoints: ['/api/pg/schemas', '/api/pg/unc', '/api/pg/scenarios'] }
         : u.includes('/schemas')

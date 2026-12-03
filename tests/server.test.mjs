@@ -93,6 +93,8 @@ test('GET /api/health и /api/pg/defaults', async () => {
     assert.ok(h.api >= 2);
     assert.ok(h.endpoints.includes('/api/pg/unc'));
     const d = await (await fetch(base + '/api/pg/defaults')).json();
+    assert.equal(d.host, '172.29.0.10');
+    assert.equal(d.port, 5432);
     assert.equal(d.database, 'pgs_app_data_db');
     assert.equal(d.table, 'independent_demand');
     assert.ok(h.endpoints.includes('/api/pg/scenarios'));
