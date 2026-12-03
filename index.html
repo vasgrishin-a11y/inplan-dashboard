@@ -6194,7 +6194,7 @@ function drawTreeEdges(x,edges,lineage,isCost,c=null){
     if(hl){x.strokeStyle=CH.brand;x.lineWidth=2.2;x.setLineDash([])}
     else if(dim){x.strokeStyle=CH.dim;x.lineWidth=1;x.setLineDash([])}
     else if(isFinal){x.strokeStyle=rgba(isCost?CH.d3:CH.d1,.75);x.lineWidth=1.8;x.setLineDash([])}
-    else{x.strokeStyle=rgba(CH.d2,.55);x.lineWidth=1.2;x.setLineDash(e.showValue?[]:[4,3])}
+    else{x.strokeStyle=rgba(CH.d2,.55);x.lineWidth=1.2;x.setLineDash(e.inferred?[5,4]:(e.showValue?[]:[4,3]))}
     x.stroke();x.setLineDash([]);
     const aL=hl?7:5,aW=hl?3.5:2.5;
     x.fillStyle=hl?CH.brand:(dim?CH.dim:(isFinal?(isCost?CH.d3:CH.d1):CH.d2));
@@ -6204,8 +6204,8 @@ function drawTreeEdges(x,edges,lineage,isCost,c=null){
     const hasVal=e.showValue||(isCost?Number.isFinite(e.cost):(e.vol>0));
     if(!e.structural&&(isFinal||hl||e.from._isGroup||e.showValue)&&!dim&&hasVal){
       const my=(sy+ey)/2-12+(e.labelOffset||0);
-      const value=isCost?(e.cost>=1e6?mln(e.cost)+' ₽':nf(e.cost)+' ₽'):(nf(e.vol,e.vol<10?2:1)+' т');
-      const txt=(e.label?e.label+' · ':'')+value;
+      const value=e.inferred?'предположительно':isCost?(e.cost>=1e6?mln(e.cost)+' ₽':nf(e.cost)+' ₽'):(nf(e.vol,e.vol<10?2:1)+' т');
+      const txt=(e.inferred?'':e.label?e.label+' · ':'')+value;
       x.font='600 9.5px '+FNT;const tw=x.measureText(txt).width+10;
       const mx=sameColumn?ex+24+tw/2:(sx+ex)/2;
       x.fillStyle=CH.surf;drawBox(x,mx-tw/2,my-7.5,tw,15,3);x.fill();
@@ -6323,8 +6323,8 @@ function chainStepTip(step){
     +`<br>Затраты операции: ${nf(step.cost,2)} ₽`
     +(step.rows&&step.rows.length>1?`<br>Строк ресурсов: ${step.rows.length}; объём не умножен на число ресурсов`:'');
 }
-function chainCapacityInfo(rows,ord){
-  if(!DS.hasCap)return null;
+function chainCapacityInfos(rows,ord){
+  if(!DS.hasCap)return [];
   const candidates=[],date=normalizePeriodKey(ord.d);
   rows.forEach(op=>{
     const log=op.type==='movement'||op.type==='stock';
@@ -6337,8 +6337,9 @@ function chainCapacityInfo(rows,ord){
     const blocked=cap.isBlocked||cap.avail===0,util=Number.isFinite(cap.util)?cap.util:(cap.avail>0?cap.load/cap.avail:0);
     if(blocked||util>=BN_UTIL)candidates.push({rs:cap.rs,rsName:cap.rsName||cap.rs,util,isBlocked:!!blocked,isLogistics:isLog});
   });
-  return candidates.sort((a,b)=>(b.isBlocked-a.isBlocked)||(b.util-a.util))[0]||null;
+  const unique=new Map();candidates.sort((a,b)=>(b.isBlocked-a.isBlocked)||(b.util-a.util)).forEach(c=>{const key=JSON.stringify([c.rs,c.isLogistics]);if(!unique.has(key))unique.set(key,c)});return [...unique.values()];
 }
+function chainCapacityInfo(rows,ord){return chainCapacityInfos(rows,ord)[0]||null}
 function treeGraphModel(ops,ord,mode=TREE_VIEW_MODE){
   const active=treeActiveOps(ops),isCost=TREE_METRIC_MODE==='cost';
   let model;
@@ -6370,7 +6371,7 @@ function treeGraphModel(ops,ord,mode=TREE_VIEW_MODE){
     // неподтверждёнными входами и выходами производственных операций.
     const graph=makeOrderGraph(active,ord,'stages'),nodes=[];
     graph.nodes.forEach(site=>{
-      nodes.push({...site,laneId:site.key,lane:site.title,col:site.classicLevel,_anchor:true,
+      nodes.push({...site,title:site.local.map(s=>s.pr).filter(Boolean).find(p=>p===ord.prod)||site.local.map(s=>s.pr).find(Boolean)||'Операции объекта',laneId:site.key,lane:site.title,col:site.classicLevel,_anchor:true,
         sub:site.role,extra:'',tip:`<b>Объект: ${esc(site.title)}</b>`+site.details.map(d=>'<br>'+esc(d)).join(''),
         color:site.stage==='finished'?CH.d3:site.stage==='semi'?CH.d2:site.stage==='supplier'?CH.d4:site.stage==='stock'?CH.d6:CH.d1});
       site.local.forEach(step=>{
@@ -6403,7 +6404,7 @@ function treeDiagramLayout(model,mode,width){
       nodes.forEach(n=>{const col=Math.max(0,Math.min(3,n.col||0));n.x=left+col*colW+(colW-cardW)/2;n.y=y+8+row[col]++*(cardH+8);n.w=cardW;n.h=cardH});
       y+=height;
     });
-    return {w,h:Math.max(240,y+26),lanes:laneMeta,headers:['Объекты спроса','Выпуск / запас','Другие объекты','Поставщики / закупка'].map((title,i)=>({title,x:left+(i+.5)*colW}))};
+    return {w,h:Math.max(240,y+26),lanes:laneMeta,headers:['Заказ','Производство ГП','Полуфабрикаты','Закупки сырья'].map((title,i)=>({title,x:left+(i+.5)*colW}))};
   }
   const cols=new Map();model.nodes.forEach(n=>{if(!cols.has(n.col))cols.set(n.col,[]);cols.get(n.col).push(n)});
   const count=Math.max(1,cols.size),w=Math.max(width,count*230+pad*2),colW=(w-pad*2)/count;
@@ -6445,52 +6446,31 @@ function drawModeStages(g,ops,ord){drawChainDiagram(g,ops,ord,'stages')}
 function drawModeSwimlanes(g,ops,ord){drawChainDiagram(g,ops,ord,'swimlanes')}
 function drawModeBOMTree(g,ops,ord){drawChainDiagram(g,ops,ord,'bom')}
 function chSupplyTreeStandard(g,ops,ord){drawChainDiagram(g,ops,ord,'bom')}
+function waterfallColumns(ops,ord){
+  const c=InplanChain.costs(ops,ord),labels={procurement:'Закупки',production:'Производство',movement:'Перемещения',stock:'Хранение',other:'Другие операции'};
+  return [{key:'revenue',label:'Выручка',v:ord.rev,total:true},...c.byType.filter(t=>t.cost!==0).map(t=>({key:t.type,label:labels[t.type]||t.label,v:-t.cost})),{key:'margin',label:'Валовая маржа',v:ord.mar,total:true}].filter(x=>x.v!==0);
+}
 function drawModeWaterfall(g,ops,ord){
-  const {c,x,w,h}=g,p={l:32,r:32,t:32,b:34},half=(h-100)/2;
-  const wrappedLabel=(text,cx,y,width)=>{
-    const lines=[];let line='';
-    for(const word of text.split(' ')){
-      if(line&&x.measureText(line+' '+word).width>width){lines.push(line);line=word}else line+=(line?' ':'')+word;
-    }
-    if(line)lines.push(line);
-    lines.forEach((t,i)=>x.fillText(t,cx,y+i*12));
-  };
-  const labels=InplanChain.LABELS,colors={procurement:CH.d4,production:CH.d3,movement:CH.d1,stock:CH.d6};
-  const steps=InplanChain.activeSteps(ops),flow=InplanChain.TYPES.filter(t=>steps.some(o=>o.type===t)).map(t=>({
-    name:labels[t],type:t,v:S(steps.filter(o=>o.type===t),o=>o.v),c:colors[t]})).filter(s=>s.v!==0);
-  if(ord.sal)flow.push({name:'Отгрузка по заказу',v:ord.sal,c:CH.d2});
-  x.fillStyle=CH.lab;x.font='600 11px '+FNT;x.textAlign='left';
-  x.fillText('1. Объёмы операций (не материальный баланс: одна тонна может проходить несколько шагов)',p.l,18);
-  if(!flow.length)x.fillText('Нет ненулевых объёмов для отображения',p.l,48);
-  const maxV=Math.max(1,maxOf(flow,o=>o.v)),colW=(w-p.l-p.r)/Math.max(flow.length,1);
-  flow.forEach((st,i)=>{
-    const bw=Math.min(colW*.62,110),bx=p.l+i*colW+(colW-bw)/2,bh=Math.max(0,(half-52)*st.v/maxV),by=half-bh;
-    if(bh>0){x.fillStyle=st.c;drawBox(x,bx,by,bw,bh,4);x.fill()}
-    x.fillStyle=CH.txt;x.font='700 10px '+FNT;x.textAlign='center';x.textBaseline='bottom';
-    x.fillText(`${nf(st.v,1)} т`,bx+bw/2,by-5);
-    x.fillStyle=CH.lab;x.font='10px '+FNT;x.textBaseline='top';wrappedLabel(st.name,bx+bw/2,half+6,colW-8);
-  });
-  const costs=InplanChain.costs(ops,ord),items=[{k:'Выручка',v:ord.rev,kind:'total',c:CH.d1},
-    ...costs.byType.filter(a=>a.cost!==0).map(a=>({k:a.label,v:-a.cost,c:colors[a.type]||CH.dim}))];
-  if(Math.abs(costs.residual)>.005)items.push({k:'Нераспределено',v:-costs.residual,c:CH.warn});
-  if(Math.abs(costs.financeGap)>.005)items.push({k:'Сверка итогов',v:-costs.financeGap,c:CH.warn});
-  items.push({k:'Валовая маржа',v:ord.mar,kind:'total',c:CH.d3});
-  const visibleItems=items.filter(it=>it.v!==0);
-  const top=half+76,bottom=h-p.b-24,height=bottom-top,cw=(w-p.l-p.r)/Math.max(visibleItems.length,1);
-  let level=0;const bars=visibleItems.map(it=>{const start=it.kind==='total'?0:level;const end=it.kind==='total'?it.v:level+it.v;level=end;return {...it,start,end}});
-  const low=Math.min(0,minOf(bars,b=>Math.min(b.start,b.end))),high=Math.max(1,maxOf(bars,b=>Math.max(b.start,b.end)));
-  const y=v=>bottom-(v-low)/(high-low)*height;
-  x.fillStyle=CH.lab;x.font='600 11px '+FNT;x.textAlign='left';x.textBaseline='alphabetic';
-  x.fillText('2. Финансовый водопад · фактические статьи и явная сверка с итогами заказа',p.l,top-18);
-  x.strokeStyle=CH.grid;x.beginPath();x.moveTo(p.l,y(0));x.lineTo(w-p.r,y(0));x.stroke();
-  bars.forEach((b,i)=>{
-    const bw=Math.min(cw*.62,105),bx=p.l+i*cw+(cw-bw)/2,by=Math.min(y(b.start),y(b.end)),bh=Math.abs(y(b.start)-y(b.end));
-    if(bh>.01){x.fillStyle=b.c;drawBox(x,bx,by,bw,bh,3);x.fill()}
-    x.fillStyle=CH.txt;x.textAlign='center';x.textBaseline='bottom';x.font='600 9px '+FNT;x.fillText(mln(b.v),bx+bw/2,by-3);
-    x.fillStyle=CH.lab;x.textBaseline='top';wrappedLabel(b.k,bx+bw/2,bottom+8,cw-6);
-    reg(c,bx,Math.min(by,bottom-16),bw,Math.max(bh,16),`<b>${esc(b.k)}</b><br>${nf(b.v,2)} ₽`,null);
-  });
-  bind(c);
+  const {c,x,w,h}=g,items=waterfallColumns(ops,ord),p={l:20,r:20,t:44,b:48},cw=(w-p.l-p.r)/Math.max(items.length,1);
+  let level=0;const bars=items.map(it=>{const start=it.total?0:level,end=it.total?it.v:level+it.v;level=end;return {...it,start,end}});
+  const low=Math.min(0,minOf(bars,b=>Math.min(b.start,b.end))),high=Math.max(1,maxOf(bars,b=>Math.max(b.start,b.end))),bottom=h-p.b,yy=v=>bottom-(v-low)/(high-low)*(bottom-p.t);
+  x.fillStyle=CH.lab;x.font='600 12px '+FNT;x.textAlign='left';x.fillText('Финансовый водопад · фактические затраты',p.l,20);
+  const financial=InplanChain.costs(ops,ord);
+  bars.forEach((b,i)=>{const bw=Math.min(cw*.62,110),bx=p.l+i*cw+(cw-bw)/2,by=Math.min(yy(b.start),yy(b.end)),bh=Math.abs(yy(b.start)-yy(b.end));
+    if(i>0){const prev=bars[i-1],connectorY=yy(prev.end);x.strokeStyle=CH.sub;x.lineWidth=1;x.setLineDash([3,3]);x.beginPath();x.moveTo(p.l+(i-1)*cw+cw/2+Math.min(cw*.62,110)/2,connectorY);x.lineTo(bx,connectorY);x.stroke();x.setLineDash([])}
+    x.fillStyle=b.key==='revenue'?CH.d1:b.key==='margin'?CH.d3:b.key==='procurement'?CH.d4:b.key==='production'?CH.d3:b.key==='movement'?CH.d2:CH.d6;
+    if(bh>.01){drawBox(x,bx,by,bw,bh,3);x.fill()}x.fillStyle=CH.txt;x.font='600 10px '+FNT;x.textAlign='center';x.fillText(mln(b.v),bx+bw/2,Math.max(32,by-5));x.fillStyle=CH.lab;x.fillText(b.label,bx+bw/2,h-16);
+    reg(c,bx,by,bw,Math.max(16,bh),`<b>${esc(b.label)}</b><br>${nf(b.v,2)} ₽`,null);
+    if(b.key==='margin'&&(Math.abs(financial.residual)>1.005||Math.abs(financial.financeGap)>1.005)){x.fillStyle='#d47a00';x.font='bold 14px '+FNT;x.fillText('⚠',bx+bw+8,Math.max(34,by));reg(c,bx+bw,Math.max(20,by-14),22,22,`Расхождение детализации: ${nf(financial.residual,2)} ₽; расхождение выручки, себестоимости и маржи: ${nf(financial.financeGap,2)} ₽. Маржа показана по исходным данным.`,null)}
+  });bind(c);
+}
+function waterfallBreakdownHTML(ops,ord){
+  const columns=waterfallColumns(ops,ord),steps=InplanChain.steps(ops);
+  const dimensions={procurement:[['Продукты',s=>s.pr],['Поставщики',s=>s.vd||s.pl]],production:[['Заводы',s=>s.pl]],movement:[['Транспорт',s=>s.tm],['Маршруты',s=>s.fr||s.to?`${s.fr||'не указан'} → ${s.to||'не указан'}`:'']],stock:[['Объекты',s=>s.pl]]};
+  const chart=(title,rows,key)=>{const groups=new Map();for(const s of rows){const name=key(s)||'Не указано';groups.set(name,(groups.get(name)||0)+(s.cost||0))}
+    const ranking=InplanChain.pareto80([...groups].map(([name,value])=>({name,value}))),max=ranking.items[0]?.value||1,negative=rows.some(s=>s.cost<0);
+    return `<div class="pareto-chart"><b>${esc(title)}</b>${ranking.items.map(x=>`<div class="pareto-row"><span title="${esc(x.name)}">${esc(x.name)}</span><i><em style="width:${Math.max(0,x.value/max*100)}%"></em></i><strong>${mln(x.value)} ₽</strong></div>`).join('')||'<small>Нет положительных затрат</small>'}<small>${ranking.items.length?`Показано ${pc(ranking.share)} положительных итогов групп`:'—'}${negative?' · с учётом отрицательных корректировок; группы с неположительной суммой не включены в рейтинг':''}</small></div>`};
+  return `<div class="waterfall-breakdown" style="grid-template-columns:repeat(${Math.max(1,columns.length)},minmax(0,1fr))">${columns.map(c=>`<div class="waterfall-column">${(dimensions[c.key]||[]).map(([title,key])=>chart(title,steps.filter(s=>s.type===c.key),key)).join('')}</div>`).join('')}</div>`;
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -6927,10 +6907,10 @@ function drawModeResourceChain(g, ops, ord, isLogistics=false){
   bind(c);
 }
 
-// Адаптеры графа содержат только реальные операции и связи, не создают
-// виртуальных поставок к клиенту. Выбор привязан к исходным строкам.
+// Адаптеры отделяют фактические маршруты от предположительных связей.
+// Выбор привязан к исходным строкам.
 function makeOrderGraph(ops,ord,mode){
-  const active=treeActiveOps(ops),bom=mode==='bom',m=bom?InplanChain.hierarchy(active):InplanChain.network(active);
+  const active=treeActiveOps(ops),bom=mode==='bom',m=bom?InplanChain.hierarchy(active):InplanChain.businessNetwork(active,ord);
   const stageOf=s=>s.type==='production'?(!ord.prod||!s.pr?'other':s.pr===ord.prod?'finished':'semi'):s.type==='procurement'?'supplier':s.type==='stock'?'stock':s.type==='movement'?'transport':'other';
   if(bom){
     const nodes=m.nodes.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,stage:n.group?'other':stageOf(n),capacity:chainCapacityInfo(n.rows,ord),role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
@@ -6942,21 +6922,30 @@ function makeOrderGraph(ops,ord,mode){
       label:'Вложенный состав',details:['Вложенность по ID, не физическая перевозка.','Нажмите, чтобы показать исходные строки вложенной операции.'],rows:byKey.get(e.from)?.rows||[]}))};
   }
   const nodes=m.nodes.map(n=>{
+    if(n.key.startsWith('ORDER:'))return {...n,costMetric:nf(ord.cost,2)+' ₽',capacity:null,capacities:[]};
     const types=[...new Set(n.local.map(s=>InplanChain.LABELS[s.type]||s.type))];if(ord.loc&&n.loc===ord.loc)types.push('Локация спроса');const role=types.join(' · ')||'Транзит / приёмка';
     const localTypes=n.local,primary=localTypes.find(s=>s.type==='production'&&ord.prod&&s.pr===ord.prod)||localTypes.find(s=>s.type==='production')||localTypes.find(s=>s.type==='procurement')||localTypes.find(s=>s.type==='stock');
-    return {...n,role,classicLevel:ord.loc&&n.loc===ord.loc?0:primary&&stageOf(primary)==='finished'?1:primary&&stageOf(primary)==='stock'?1:primary&&stageOf(primary)==='supplier'?3:2,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:chainCapacityInfo(n.rows,ord),search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice().sort((a,b)=>Number(b.pr===ord.prod&&!!ord.prod)-Number(a.pr===ord.prod&&!!ord.prod)).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
+    const capacities=chainCapacityInfos(n.rows,ord);
+    return {...n,shortTitle:[...new Set(n.local.map(s=>s.pr).filter(Boolean))].sort((a,b)=>Number(b===ord.prod)-Number(a===ord.prod)).join(' · ')||'Транзит / приёмка',role,classicLevel:n.classicLevel,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:capacities[0]||null,capacities,search:n.local.map(s=>s.pr).join(' '),metric:n.local.some(s=>s.v)?n.local.filter(s=>s.v).slice().sort((a,b)=>Number(b.pr===ord.prod&&!!ord.prod)-Number(a.pr===ord.prod&&!!ord.prod)).slice(0,2).map(s=>(s.pr||'Материал не указан')+': '+nf(s.v,2)+' т').join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
       details:[`Локальные затраты без перевозок: ${nf(n.cost,2)} ₽`,...n.local.map(s=>`${InplanChain.LABELS[s.type]||s.type} · ${s.pr||'Материал не указан'} · ${nf(s.v,2)} т · ${nf(s.cost,2)} ₽${s.rc?' · ресурсы '+nf(s.rc,2):''}`),`Исходных строк: ${n.rows.length}`]};
   });
   const byKey=new Map(m.nodes.map(n=>[n.key,n]));
-  return {nodes,edges:m.edges.map(e=>({...e,capacity:chainCapacityInfo(e.rows,ord),label:[e.tm||'Перемещение',e.pr].filter(Boolean).join(' · '),
+  return {nodes,edges:m.edges.map(e=>({...e,capacity:chainCapacityInfo(e.rows,ord),label:e.inferred?'Предположительная связь':[e.tm||'Перемещение',e.pr].filter(Boolean).join(' · '),
     title:(byKey.get(e.from)?.title||'—')+' → '+(byKey.get(e.to)?.title||'—'),
-    details:[`Материал: ${e.pr||'не указан'}`,`Транспорт: ${e.tm||'не указан'}`,`Оборот: ${nf(e.v,2)} т`,`Затраты: ${nf(e.cost,2)} ₽`,`Исходных строк: ${e.rows.length}`]}))};
+    details:e.inferred?e.details:[`Материал: ${e.pr||'не указан'}`,`Транспорт: ${e.tm||'не указан'}`,`Оборот: ${nf(e.v,2)} т`,`Затраты: ${nf(e.cost,2)} ₽`,`Исходных строк: ${e.rows.length}`]}))};
 }
 function stageTotalsHTML(ops,ord){
-  const b=InplanChain.breakdown(treeActiveOps(ops),ord);
-  return `<section aria-label="Итоги по эшелонам"><h4>Итоги по эшелонам</h4><div class="stage-summary">${b.stages.map(s=>`<article class="stage-${s.id}"><b>${esc(s.title)}</b><strong>${nf(s.cost,2)} ₽${ord.cost?' · '+pc(s.cost/ord.cost):''}</strong><small>${s.steps.length} операций · ${[...s.materials].filter(([,v])=>v).slice(0,3).map(([p,v])=>esc(p)+': '+nf(v,2)+' т').join('; ')||'нет объёма'}${s.materials.size>3?' · подробнее по выбору':''}</small></article>`).join('')}</div>
-    <div>Затраты выбранных операций: <b>${nf(b.detail,2)} ₽</b> · Себестоимость заказа: <b>${nf(b.orderCost,2)} ₽</b> · Разница: <b>${nf(b.residual,2)} ₽</b></div>
-    <p class="sub">Каждая строка затрат отнесена только к одному эшелону. Объёмы — оборот отдельных операций по материалам, не распределённая отгрузка; складывать их между эшелонами нельзя.</p></section>`;
+  const graph=InplanChain.businessNetwork(ops,ord),sites=new Map(graph.nodes.filter(n=>n.loc).map(n=>[n.loc,n]));
+  const totals=[0,0,0,0];
+  for(const step of InplanChain.steps(ops)){
+    let level=step.type==='procurement'?3:step.type==='production'?(ord.prod&&step.pr===ord.prod?1:2):
+      step.type==='movement'?(sites.get(step.to)?.classicLevel??sites.get(step.fr)?.classicLevel??0):
+      (sites.get(step.pl||step.vd)?.classicLevel??0);
+    totals[level]+=step.cost||0;
+  }
+  const c=InplanChain.costs(ops,ord),warn=Math.abs(c.residual)>1.005||Math.abs(c.financeGap)>1.005;
+  const labels=['Заказ и склад','Производство ГП','Полуфабрикаты','Закупки сырья'];
+  return `<section class="order-cost-strip" aria-label="Себестоимость заказа"><div class="cost-strip-total"><span>Себестоимость заказа</span><strong>${mln(ord.cost)} ₽</strong>${warn?`<span class="cost-warning" tabindex="0" title="Сумма операций: ${nf(c.detail,2)} ₽; себестоимость заказа: ${nf(c.total,2)} ₽. Разница: ${nf(c.residual,2)} ₽; расхождение финансов: ${nf(c.financeGap,2)} ₽">⚠</span>`:''}</div><div class="cost-strip-stages">${totals.map((v,i)=>`<div><span>${esc(labels[i])}</span><b>${mln(v)} ₽</b><small>${ord.cost?pc(v/ord.cost):'—'}</small></div>`).join('')}</div></section>`;
 }
 function materialFactsHTML(ops,ord){
   const facts=InplanChain.breakdown(treeActiveOps(ops),ord).demandFacts;
@@ -6995,8 +6984,6 @@ function describeLogisticsGraph(item){
 }
 
 // Бизнес-обзор отделён от технической сети: роль не является временной зависимостью.
-let CHAIN_BOM_OPEN=new Set(),CHAIN_BOM_QUERY='',CHAIN_BOM_PAGE=0;
-const CHAIN_GROUPS_OPEN=new Set();
 function businessChainModel(ops,ord){
   const graph=InplanChain.network(ops),columns=[
     {id:'supplier',title:'Поставщики / закупка',nodes:[]},
@@ -7013,115 +7000,6 @@ function businessChainModel(ops,ord){
   columns.forEach(c=>c.nodes.sort((a,b)=>a.title.localeCompare(b.title)));
   return {...graph,columns:columns.filter(c=>c.nodes.length),order:ord};
 }
-function chainSelectButton(key,label,technicalId=''){
-  return `<button class="btn chain-select" ${technicalId?`title="ID операции: ${esc(technicalId)}"`:''} data-chain-key="${esc(key)}" aria-pressed="${TREE_FOCUSED_KEY===key}">${esc(label)}</button>`;
-}
-function businessChainHTML(ops,ord){
-  const model=businessChainModel(treeActiveOps(ops),ord),sites=new Map(model.nodes.map(n=>[n.key,n]));
-  const card=n=>`<article class="chain-site">${chainSelectButton(n.key,n.title)}
-    <div class="sub">${esc(n.roles.join(' · ')||'Транзит / приёмка')}</div>
-    ${n.local.length?`<ul>${InplanChain.TYPES.filter(t=>n.local.some(s=>s.type===t)).map(t=>{
-      const ss=n.local.filter(s=>s.type===t),materials=new Map();ss.forEach(s=>materials.set(s.pr,(materials.get(s.pr)||0)+s.v));
-      return `<li>${esc(InplanChain.LABELS[t])}: ${[...materials].map(([pr,v])=>`${esc(pr||'Материал не указан')} — ${v?`<b>${nf(v,2)} т</b>`:'без объёма; см. затраты / потребление ресурсов'}`).join('; ')}</li>`;
-    }).join('')}</ul>`:''}
-    ${n.cost?`<div>На объекте: <b>${nf(n.cost,2)} ₽</b></div>`:n.local.length?'<div class="sub">Затраты локальных операций не оценены</div>':''}${S(n.local,s=>s.rc)?`<div>Потребление ресурсов: ${nf(S(n.local,s=>s.rc),2)} (ед. источника)</div>`:''}<small>Перевозки — отдельно в маршрутах</small></article>`;
-  const column=c=>`<section class="chain-echelon"><h4>${esc(c.title)} <span class="tag">${c.nodes.length}</span></h4>
-    ${c.nodes.slice(0,3).map(card).join('')}${c.nodes.length>3?`<details data-chain-group="${c.id}" ${CHAIN_GROUPS_OPEN.has(c.id)?'open':''}><summary>Ещё объектов: ${c.nodes.length-3}</summary>${c.nodes.slice(3).map(card).join('')}</details>`:''}</section>`;
-  const routes=model.edges.map(e=>`<tr><td>${chainSelectButton(e.key,sites.get(e.from).title+' → '+sites.get(e.to).title)}</td><td>${esc(e.pr||'—')}</td><td>${esc(e.tm||'—')}</td><td>${nf(e.v,2)}</td><td>${nf(e.cost,2)}</td></tr>`).join('');
-  return `<div id="businessChain"><div class="chain-order-total"><b>${ord.sal?`Отгрузка клиенту: ${nf(ord.sal,2)} т`:'Отгрузка по заказу не запланирована'} · ${esc(ord.prod||'—')}</b>
-    <span>Себестоимость заказа: <b>${nf(ord.cost,2)} ₽</b> · ${ord.sal>0?nf(ord.cost/ord.sal,2)+' ₽/т':'нет отгрузки для расчёта ₽/т'}</span></div>
-    <p class="sub">Эшелоны показывают бизнес-роли, не хронологию. Направления — в таблице маршрутов. Один объект с несколькими ролями показан один раз. Объёмы шагов — оборот операций, а не слагаемые отгрузки.</p>
-    <div class="chain-echelon-grid">${model.columns.map(column).join('')}
-      ${ord.sal?`<section class="chain-echelon chain-client"><h4>Клиент / заказ</h4><article class="chain-site"><b>${esc(ord.cl||'Клиент не указан')}</b><p>${esc(ord.prod||'—')} · ${nf(ord.sal,2)} т</p><div>Локация спроса: ${esc(ord.loc||'не указана')}</div><small>Итог из заказа. Связь с конкретными источниками не предполагается без данных.</small></article></section>`:''}</div>
-    ${!model.nodes.length?'<p>Нет операций выбранного типа для этого заказа.</p>':''}
-    <h4>Фактические маршруты · объём и стоимость каждого плеча</h4>
-    <div class="chain-table-scroll"><table class="chain-business-table"><thead><tr><th>Откуда → куда · клик — исходные строки</th><th>Материал</th><th>Транспорт</th><th>Объём, т</th><th>Перевозка, ₽</th></tr></thead><tbody>${routes||'<tr><td colspan="5">Маршруты в выбранных операциях отсутствуют</td></tr>'}</tbody></table></div>
-    <p class="sub">Для анализа состава отгрузки: закупка, выпуск и использование запаса перечислены по материалам в карточках. Их нельзя автоматически складывать: это могут быть разные стадии одних и тех же тонн. Подтверждённый итог отгрузки — ${nf(ord.sal,2)} т.</p></div>`;
-}
-function businessBOMHTML(ops,ord){
-  const model=InplanChain.hierarchy(treeActiveOps(ops)),nodes=new Map(model.nodes.map(n=>[n.key,n]));
-  const children=new Map(),parent=new Map();model.edges.forEach(e=>{if(!children.has(e.to))children.set(e.to,[]);children.get(e.to).push(e.from);parent.set(e.from,e.to)});
-  const query=CHAIN_BOM_QUERY.trim().toLocaleLowerCase(),keep=new Set();
-  if(query)model.nodes.forEach(n=>{if([n.title,n.oid,n.pl,n.fr,n.to,n.type,InplanChain.LABELS[n.type],n.rs].join(' ').toLocaleLowerCase().includes(query)){
-    let k=n.key;while(k&&!keep.has(k)){keep.add(k);k=parent.get(k)}
-  }});
-  const roots=model.nodes.filter(n=>!parent.has(n.key)),stack=roots.slice().reverse().map(n=>({key:n.key,depth:0}));
-  const rows=[];
-  while(stack.length){
-    const {key,depth}=stack.pop(),n=nodes.get(key);if(query&&!keep.has(key))continue;
-    const kids=children.get(key)||[],open=query?true:CHAIN_BOM_OPEN.has(key);
-    const label=n.group?'Состав операций (вложенные затраты)':InplanChain.LABELS[n.type]||n.type;
-    rows.push(`<tr><td><div style="padding-left:${Math.min(depth,8)*16}px">${kids.length?`<button class="btn bom-toggle" data-bom-key="${esc(key)}" aria-expanded="${!!open}" aria-label="Раскрыть или свернуть ${esc(n.title)}">${open?'−':'+'}</button>`:''}
-      ${chainSelectButton(key,n.title||'Материал не указан',n.oid)}<div class="sub">${esc(label)}${n.rc?' · потребление ресурсов: '+nf(n.rc,2)+' (ед. источника)':''}${depth>8?' · уровень '+depth:''}${kids.length?' · дочерних: '+kids.length:''}</div></div></td>
-      <td>${esc(n.type==='movement'?(n.fr||'?')+' → '+(n.to||'?'):(n.pl||n.vd||'—'))}</td>
-      <td>${n.group||!n.v?'—':nf(n.v,2)}</td><td>${n.cost?nf(n.cost,2):'—'}${n.group?' (вложенные)':''}</td><td>${ord.cost?pc(n.cost/ord.cost):'—'}</td></tr>`);
-    if(open)for(let i=kids.length-1;i>=0;i--)stack.push({key:kids[i],depth:depth+1});
-  }
-  const pageSize=150,pages=Math.max(1,Math.ceil(rows.length/pageSize));CHAIN_BOM_PAGE=Math.min(CHAIN_BOM_PAGE,pages-1);
-  const pageRows=rows.slice(CHAIN_BOM_PAGE*pageSize,(CHAIN_BOM_PAGE+1)*pageSize);
-  return `<div id="businessBOM"><div class="tbar"><label>Поиск по ID, материалу, объекту <input id="chainBomSearch" type="search" value="${esc(CHAIN_BOM_QUERY)}"></label><button class="btn" id="chainBomSearchApply">Найти</button><button class="btn" id="chainBomCollapse">Свернуть всё / сбросить поиск</button></div>
-    <p class="sub">${model.nodes.length} узлов · в раскрытых ветках / поиске: ${rows.length} · на странице: ${pageRows.length}. Раскрывайте нужные ветки кнопкой +. При поиске видны совпадения и их родители. Состав операций — группировка, не отдельный поток; вложенные затраты не прибавляются повторно. Технический ID доступен при наведении на название и в исходном реестре. Объёмы разных шагов не суммируются.</p>
-    <div class="chain-table-scroll chain-bom-scroll"><table class="chain-business-table"><thead><tr><th>Операция / материал</th><th>Объект / маршрут</th><th>Объём шага, т</th><th>Затраты, ₽</th><th>Доля с/с</th></tr></thead><tbody>${pageRows.join('')||'<tr><td colspan="5">Нет совпадений / операций</td></tr>'}</tbody></table></div>
-    <div class="tbar"><button class="btn" id="chainBomPrev" ${CHAIN_BOM_PAGE===0?'disabled':''}>← Назад</button><span>Страница ${CHAIN_BOM_PAGE+1} из ${pages}</span><button class="btn" id="chainBomNext" ${CHAIN_BOM_PAGE+1>=pages?'disabled':''}>Далее →</button></div></div>`;
-}
-function businessLanesHTML(ops){
-  const lanes=new Map();InplanChain.activeSteps(treeActiveOps(ops)).forEach(s=>{
-    const lane=s.type==='movement'?`${s.fr||'?'} → ${s.to||'?'}`:(s.pl||s.vd||'Локация не указана');
-    if(!lanes.has(lane))lanes.set(lane,[]);lanes.get(lane).push(s);
-  });
-  return `<div id="businessLanes"><p class="sub">Большая цепочка: дорожки свёрнуты по объектам и маршрутам. Раскройте нужную группу. Это перечень операций, не доказанная хронология; объёмы шагов не складываются в отгрузку.</p>
-    <div class="chain-table-scroll chain-bom-scroll">${[...lanes].map(([lane,ss])=>`<details><summary>${esc(lane)} · ${ss.length} операций · ${nf(S(ss,s=>s.cost),2)} ₽</summary>
-      <table class="chain-business-table"><thead><tr><th>Операция / материал</th><th>ID</th><th>Объём шага, т</th><th>Затраты, ₽</th></tr></thead><tbody>${ss.map(s=>`<tr><td>${chainSelectButton(s.key,(InplanChain.LABELS[s.type]||s.type)+' · '+(s.pr||'—'))}</td><td>${esc(s.oid||'—')}</td><td>${nf(s.v,2)}</td><td>${nf(s.cost,2)}</td></tr>`).join('')}</tbody></table></details>`).join('')}</div></div>`;
-}
-const LANE_OPEN=new Set(),LANE_PAGE=new Map();
-function interactiveLanesHTML(ops){
-  const lanes=new Map();InplanChain.activeSteps(treeActiveOps(ops)).forEach(s=>{
-    const name=s.type==='movement'?`${s.fr||'Отправитель не указан'} → ${s.to||'Получатель не указан'}`:(s.pl||s.vd||'Локация не указана');
-    if(!lanes.has(name))lanes.set(name,[]);lanes.get(name).push(s);
-  });
-  return `<div id="interactiveLanes"><p class="sub">Горизонтальные дорожки сгруппированы по объекту или маршруту. Раскройте группу и выберите операцию; расположение не означает хронологию.</p>
-    ${[...lanes].map(([name,steps])=>{const pages=Math.max(1,Math.ceil(steps.length/24)),page=Math.min(LANE_PAGE.get(name)||0,pages-1);
-      return `<details class="object-lane" data-object-lane="${esc(name)}" ${LANE_OPEN.has(name)?'open':''}><summary><b>${esc(name)}</b> · ${steps.length} операций · ${nf(S(steps,s=>s.cost),2)} ₽</summary>
-      <div class="object-lane-cards">${steps.slice(page*24,(page+1)*24).map(s=>`<article class="lane-card"><div class="sub">${esc(InplanChain.LABELS[s.type]||s.type)}</div>${chainSelectButton(s.key,s.pr||'Материал не указан',s.oid)}<div><b>${TREE_METRIC_MODE==='cost'?nf(s.cost,2)+' ₽':s.v?nf(s.v,2)+' т':'Без объёма'}</b> · ${TREE_METRIC_MODE==='cost'?(s.v?nf(s.v,2)+' т':'Без объёма'):nf(s.cost,2)+' ₽'}</div>${s.type==='movement'?`<small>${esc(s.tm||'Транспорт не указан')}</small>`:''}</article>`).join('')}</div>
-      ${pages>1?`<div class="tbar"><button class="btn lane-page" data-lane-name="${esc(name)}" data-page="${page-1}" ${page===0?'disabled':''}>← Назад</button><span>${page+1} / ${pages}</span><button class="btn lane-page" data-lane-name="${esc(name)}" data-page="${page+1}" ${page+1>=pages?'disabled':''}>Далее →</button></div>`:''}</details>`;}).join('')||'<p>В выбранном типе нет операций.</p>'}</div>`;
-}
-function bindBusinessChain(){
-  document.querySelectorAll('[data-object-lane]').forEach(d=>d.ontoggle=()=>{d.open?LANE_OPEN.add(d.dataset.objectLane):LANE_OPEN.delete(d.dataset.objectLane)});
-  document.querySelectorAll('.lane-page').forEach(b=>b.onclick=()=>{LANE_PAGE.set(b.dataset.laneName,Number(b.dataset.page));LANE_OPEN.add(b.dataset.laneName);render()});
-  document.querySelectorAll('[data-chain-group]').forEach(d=>d.ontoggle=()=>{d.open?CHAIN_GROUPS_OPEN.add(d.dataset.chainGroup):CHAIN_GROUPS_OPEN.delete(d.dataset.chainGroup)});
-  const prev=$('#chainBomPrev'),next=$('#chainBomNext');
-  if(prev)prev.onclick=()=>{CHAIN_BOM_PAGE--;render()};
-  if(next)next.onclick=()=>{CHAIN_BOM_PAGE++;render()};
-  document.querySelectorAll('.chain-select').forEach(b=>b.onclick=()=>{const lane=b.closest('[data-object-lane]');if(lane&&lane.open)LANE_OPEN.add(lane.dataset.objectLane);TREE_FOCUSED_KEY=TREE_FOCUSED_KEY===b.dataset.chainKey?null:b.dataset.chainKey;render()});
-  document.querySelectorAll('.bom-toggle').forEach(b=>b.onclick=()=>{
-    const scroll=document.querySelector('.chain-bom-scroll'),top=scroll?scroll.scrollTop:0;
-    CHAIN_BOM_PAGE=0;const k=b.dataset.bomKey;CHAIN_BOM_OPEN.has(k)?CHAIN_BOM_OPEN.delete(k):CHAIN_BOM_OPEN.add(k);render();
-    const next=document.querySelector('.chain-bom-scroll');if(next)next.scrollTop=top;
-  });
-  const input=$('#chainBomSearch'),apply=$('#chainBomSearchApply');
-  if(apply)apply.onclick=()=>{CHAIN_BOM_PAGE=0;CHAIN_BOM_QUERY=input.value;render()};
-  if(input)input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply.click()}};
-  const collapse=$('#chainBomCollapse');if(collapse)collapse.onclick=()=>{CHAIN_BOM_PAGE=0;CHAIN_BOM_QUERY='';CHAIN_BOM_OPEN.clear();render()};
-}
-
-function chainCostSummary(ops,ord){
-  // Предупреждаем только о расхождениях больше 1 ₽ (с точностью до копеек).
-  // Точные суммы и столбцы сверки сохраняются независимо от порога предупреждения.
-  const C=InplanChain.costs(ops,ord),model=InplanChain.network(ops);
-  const missing=model.nodes.filter(n=>!n.loc).length,colors={procurement:CH.d4,production:CH.d3,movement:CH.d1,stock:CH.d6};
-  return `<div class="chain-cost-summary" style="margin-top:14px;border-top:1px solid var(--scp-line);padding-top:12px">
-    <b>Сверка затрат всего заказа</b> <span class="sub">(не меняется при выборе узла или типа операций)</span>
-    <div style="display:flex;gap:16px;flex-wrap:wrap;margin:8px 0">${C.byType.filter(a=>a.cost!==0).map(a=>`<span><i style="color:${colors[a.type]||CH.sub}">●</i> ${esc(a.label)}: <b>${nf(a.cost,2)} ₽</b></span>`).join('')}</div>
-    <div>По операциям: <b>${nf(C.detail,2)} ₽</b> · Себестоимость заказа: <b>${nf(C.total,2)} ₽</b>
-      · Нераспределённая разница: <b>${nf(C.residual,2)} ₽</b></div>
-    ${Math.abs(C.residual)>1.005?'<div class="dq w" style="margin-top:8px">Детализация не сходится с итогом заказа. Разница показана отдельно, а не распределена условно по статьям. Проверьте полноту операций, тарифы-заглушки и методику себестоимости источника.</div>':''}
-    ${Math.abs(C.financeGap)>1.005?`<div class="dq w" style="margin-top:8px">Выручка − себестоимость − маржа = ${nf(C.financeGap,2)} ₽. Водопад показывает эту разницу как «Сверка итогов»; исходные показатели заказа не пересчитываются.</div>`:''}
-    ${missing?`<div class="dq w" style="margin-top:8px">У ${missing} концов маршрутов / операций не указана локация. Они показаны отдельно, без выдуманных связей.</div>`:''}
-    ${model.cyclic?'<div class="sub">В маршрутах есть цикл: обратные связи сохранены; расположение карточек не означает хронологию.</div>':''}
-    <div class="sub" style="margin:8px 0 0">Нулевая расчётная стоимость не доказывает бесплатность операции: по действующему правилу дашборда тарифы ≤ 1 ₽/т считаются заглушками. Отсутствие производства допустимо для закупочно-логистической цепочки. Объём stock не доказывает длительность хранения или размер остатка; оборот перемещений не равен уникальному объёму отгрузки.</div>
-  </div>`;
-}
-
 function tabTREE(){
   const orders=fOrders();
   if(!orders.length)return '<div class="empty">Нет доступных заказов под текущими фильтрами</div>';
@@ -7193,7 +7071,7 @@ function tabTREE(){
     // группы должны открывать исходные строки даже в физической сети.
     if(!selected&&(fk.startsWith('BOM:')||fk.startsWith('STEP:')))
       selected=InplanChain.hierarchy(curOps).nodes.find(n=>n.key===fk);
-    if(selected){tableOps=selected.rows||[];focusTitle=selected.title||`${selected.tm||'Перемещение'}: ${selected.pr||'—'}`}
+    if(selected){tableOps=selected.key.startsWith('ORDER:')?curOps:(selected.rows||[]);focusTitle=selected.title||`${selected.tm||'Перемещение'}: ${selected.pr||'—'}`}
     else if(fk.startsWith('VD_')||fk.startsWith('SW_VD_')){
       const vd=fk.replace(/^(VD_|SW_VD_)/,'');
       if(vd==='OTHER'){
@@ -7249,9 +7127,9 @@ function tabTREE(){
         <h3>${TREE_VIEW_MODE==='prod_res'?'Цепочка производственных мощностей заказа №'+curOrd.id:TREE_VIEW_MODE==='log_res'?'Цепочка логистических мощностей заказа №'+curOrd.id:'Цепочка пополнения заказа №'+curOrd.id}</h3>
         <div class="sub" style="margin-bottom:0">${isCustomMode?`Сквозная визуализация загрузки мощностей от норматива. Клик по ресурсу фильтрует реестр мощностей внизу. Отбор узлов: ресурсы операций заказа + ограничения справочника того же вида, совпавшие с заказом по периоду, продуктам BOM и направлению (ограничения без масок подходят любому заказу). Критическими считаются загрузка ≥${Math.round(BN_UTIL*100)}% и блокировки const=0 — те же пороги, что во вкладке «Мощности», но там реестр всей схемы, а здесь только узлы заказа.`
           :(TREE_VIEW_MODE==='stages'
-          ?'Клиент, выпуск, другие объекты и закупка — в колонках по роли. Стрелки показывают только фактические маршруты; карточка клиента не означает подтверждённую связь с объектом.'
+          ?'Стрелки показывают перемещения и предположительные связи внутри заказа. Пунктирные связи не подтверждают расход компонентов; предупреждение означает расхождение более 5%.'
           :TREE_VIEW_MODE==='bom'?'Графическое дерево вложенности операций по ID. Цвет отражает тип операции, вложенность не доказывает рецептуру или физическую поставку. Клик открывает исходные строки.'
-          :TREE_VIEW_MODE==='swimlanes'?'Дорожки объектов и операции по типам; стрелки — реальные маршруты между объектами, не зависимости между операциями. Клик открывает исходные строки; порядок не означает хронологию.'
+          :TREE_VIEW_MODE==='swimlanes'?'Дорожки сгруппированы по объектам, карточки показывают продукты. Сплошные стрелки — реальные маршруты, пунктир — предположительные связи. Клик открывает исходные строки; порядок не означает хронологию.'
           :'Объёмы операций не складываются в объём отгрузки: одни и те же тонны могут проходить несколько шагов. Водопад использует только фактические статьи затрат и явно показывает расхождения с итогами заказа.')}</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -7286,11 +7164,10 @@ function tabTREE(){
       ${cSt>0?`<button class="chip ${TREE_OP_TYPE_FILTER==='stock'?'on':''}" id="fltOpSt"><i style="background:${CH.d6}"></i>Запас, stock (${cSt})</button>`:''}
     </div>`:''}
     ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`<div class="chain-order-total"><b>Клиент: ${esc(curOrd.cl||'не указан')} · ${esc(curOrd.prod||'Материал не указан')}</b><span>Спрос: ${nf(curOrd.dem,2)} т · отгрузка: ${nf(curOrd.sal,2)} т · себестоимость заказа: ${nf(curOrd.cost,2)} ₽ · локация спроса: ${esc(curOrd.loc||'не указана')}</span></div>
-      ${TREE_VIEW_MODE==='swimlanes'?(InplanChain.activeSteps(curOps).length>60?interactiveLanesHTML(curOpsAll):''):'<div id="chainInteractiveGraph"></div>'}`:''}
-    <div class="chart-xscroll" ${TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'||(TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length>60)?'hidden':''}><canvas id="treeCanvas" height="480" role="img" aria-label="Цепочка пополнения заказа: операции, объёмы и затраты; исходные строки в реестре ниже"></canvas></div>
-    ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`${TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length<=60?`<details><summary>Доступные карточки операций по объектам</summary>${interactiveLanesHTML(curOpsAll)}</details>`:''}${stageTotalsHTML(curOpsAll,curOrd)}${materialFactsHTML(curOpsAll,curOrd)}
-      <details><summary>Табличное дерево и поиск</summary>${businessBOMHTML(curOpsAll,curOrd)}</details>`:''}
-    ${!isCustomMode?chainCostSummary(curOpsAll,curOrd):''}
+      <div id="chainInteractiveGraph"></div>`:''}
+    <div class="chart-xscroll" ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?'hidden':''}><canvas id="treeCanvas" height="480" role="img" aria-label="Цепочка пополнения заказа: операции, объёмы и затраты; исходные строки в реестре ниже"></canvas></div>
+    ${['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)?`${stageTotalsHTML(curOpsAll,curOrd)}${materialFactsHTML(curOpsAll,curOrd)}`:''}
+    ${TREE_VIEW_MODE==='waterfall'?`${waterfallBreakdownHTML(curOpsAll,curOrd)}${stageTotalsHTML(curOpsAll,curOrd)}`:''}
     <div class="dq w" id="treeClipWarn" style="display:none;margin-top:8px"></div>
   </div>
   <div class="card w" style="margin-top:12px">
@@ -7338,19 +7215,18 @@ function tabTREE(){
       ],tableOps,{key:'tree_ops',sort:'dp',dir:'desc',h:310,csv:1,name:'chain_'+curOrd.id});
     }
 
-    bindBusinessChain();
-    if(['stages','bom'].includes(TREE_VIEW_MODE)){
+    if(['stages','bom','swimlanes'].includes(TREE_VIEW_MODE)){
       const interactive=makeOrderGraph(curOpsAll,curOrd,TREE_VIEW_MODE);
       InplanGraph.mount($('#chainInteractiveGraph'),interactive,{
         stateKey:'order:'+curOrd.id+':'+TREE_VIEW_MODE+':'+TREE_OP_TYPE_FILTER,
-        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',compactBom:TREE_VIEW_MODE==='bom',classicStages:TREE_VIEW_MODE==='stages',orderContext:{customer:curOrd.cl,product:curOrd.prod,shipment:curOrd.sal,cost:curOrd.cost},metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
+        selectedKey:TREE_FOCUSED_KEY,bom:TREE_VIEW_MODE==='bom',compactBom:TREE_VIEW_MODE==='bom',classicStages:TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='swimlanes',businessOrder:TREE_VIEW_MODE==='stages',objectLanes:TREE_VIEW_MODE==='swimlanes',hideSearch:true,badgeOnly:true,orderContext:{customer:curOrd.cl,product:curOrd.prod,shipment:curOrd.sal,cost:curOrd.cost},metric:TREE_METRIC_MODE,onMetric:metric=>{TREE_METRIC_MODE=metric},
         onNode:n=>{TREE_FOCUSED_KEY=n.key;render()},
         onAction:n=>{if(n.capacity){TREE_FOCUSED_KEY=n.capacity.rs;TREE_VIEW_MODE=n.capacity.isLogistics?'log_res':'prod_res';render()}},
         onEdge:e=>{TREE_FOCUSED_KEY=e.sourceKey||e.key;render()},
         onClear:()=>{TREE_FOCUSED_KEY=null;render()}
       });
     }
-    $('#treeOrderSelect').onchange=e=>{CHAIN_BOM_PAGE=0;CHAIN_BOM_OPEN.clear();CHAIN_BOM_QUERY='';CHAIN_GROUPS_OPEN.clear();SELECTED_ORDER_ID=+e.target.value;LANE_OPEN.clear();LANE_PAGE.clear();TREE_FOCUSED_KEY=null;render()};
+    $('#treeOrderSelect').onchange=e=>{SELECTED_ORDER_ID=+e.target.value;TREE_FOCUSED_KEY=null;render()};
     if($('#treeResetFocus'))$('#treeResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};
     if($('#tblResetFocus'))$('#tblResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};
     if($('#treeUnitVol'))$('#treeUnitVol').onclick=()=>{TREE_METRIC_MODE='vol';render()};
@@ -7369,8 +7245,8 @@ function tabTREE(){
     if($('#fltOpMv'))$('#fltOpMv').onclick=()=>setOp('movement');
     if($('#fltOpPc'))$('#fltOpPc').onclick=()=>setOp('procurement');
     if($('#fltOpSt'))$('#fltOpSt').onclick=()=>setOp('stock');
-    if(TREE_VIEW_MODE==='stages'||TREE_VIEW_MODE==='bom'||(TREE_VIEW_MODE==='swimlanes'&&InplanChain.activeSteps(curOps).length>60))return;
-    let reqH=480;
+    if(['stages','bom','swimlanes'].includes(TREE_VIEW_MODE))return;
+    let reqH=TREE_VIEW_MODE==='waterfall'?300:480;
     if(TREE_VIEW_MODE==='prod_res'||TREE_VIEW_MODE==='log_res'){
       const isLog = (TREE_VIEW_MODE==='log_res');
       /* Число узлов берём из той же функции, которая рисует цепочку (chainNodesFor):
@@ -7407,7 +7283,7 @@ function tabTREE(){
        канваса; если раскладке нужно ещё больше, обрезку не прячем, а сообщаем. */
     const isResMode=(TREE_VIEW_MODE==='prod_res'||TREE_VIEW_MODE==='log_res');
     const isDiagram=['stages','swimlanes','bom'].includes(TREE_VIEW_MODE);
-    const treeH=isDiagram?Math.min(reqH,6000):H('#treeCanvas',reqH,0.48,200,isResMode?6000:1200);
+    const treeH=isDiagram?Math.min(reqH,6000):TREE_VIEW_MODE==='waterfall'?300:H('#treeCanvas',reqH,0.48,200,isResMode?6000:1200);
     const clipW=$('#treeClipWarn');
     if(clipW){
       const clipped=reqH>treeH+1;
@@ -7429,7 +7305,7 @@ function tabTREE(){
 
   return html+summary(`Резюме цепочки: заказ ${orderDisplayId(curOrd)}`,[
     {t:'Анализ сквозного потока и структуры себестоимости',i:[
-      `«Эшелоны цепочки» показывает бизнес-роли, объёмы операций по материалам и реальные маршруты. «Дорожки объектов» — все операции по площадкам и маршрутам. «Дерево BOM» — структуру ID, не хронологию.`,
+      `«Эшелоны цепочки» показывает бизнес-роли, объёмы операций по материалам и реальные маршруты. «Дорожки объектов» — продукты по площадкам и связи между объектами. «Дерево BOM» — структуру ID, не хронологию.`,
       `В денежном режиме затраты на объектах и перевозках разделены. Полная себестоимость заказа: ${mln(curOrd.cost)} ₽; сверка с операциями — под графиком.`,
       `«Потоки и водопад» показывает объёмы по типам операций (оборот, не материальный баланс) и путь от выручки ${mln(curOrd.rev)} ₽ через фактические затраты до маржи ${mln(curOrd.mar)} ₽.`
     ]}

@@ -111,3 +111,10 @@ test('BOM: первоначальный обзор раскрывает перв
  s.expanded.add(group.key);v=G.projectBom(m,s,{previewBom:true});assert.equal(v.nodes.filter(n=>!n.group).length,7);
  s.expanded.clear();s.bomCollapsed=true;v=G.projectBom(m,s,{previewBom:true});assert.equal(v.nodes.filter(n=>!n.group).length,1);
 });
+
+test('группировка параллельных связей не смешивает реальные и предположительные',()=>{
+ const edges=Array.from({length:14},(_,i)=>({key:'e'+i,from:'a',to:'b',inferred:i%2===0,v:1,cost:0,originals:[{key:'e'+i,inferred:i%2===0}]}));
+ const r=G.bundleParallel({nodes:[],edges},{expandedEdges:new Set()});
+ assert.ok(r.edges.some(e=>e.inferred&&e.parallelGroup));assert.ok(r.edges.some(e=>!e.inferred&&e.parallelGroup));
+ assert.ok(r.edges.every(e=>e.originals.every(o=>!!o.inferred===!!e.inferred)));
+});
