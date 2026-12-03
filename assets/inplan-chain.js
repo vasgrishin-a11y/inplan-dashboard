@@ -221,8 +221,29 @@
   // Business overview: real movement legs first, conceptual links only to join
   // otherwise disconnected components. Such links are never counted as flow.
   function businessNetwork(ops,order={}) {
-    const graph=network(ops),nodes=graph.nodes,edges=graph.edges.map(e=>({...e,inferred:false}));
-    const orderKey='ORDER:'+JSON.stringify(order.id??'');
+    const graph=network(ops),orderKey='ORDER:'+JSON.stringify(order.id??'');
+    let nodes=graph.nodes.slice(),edges=graph.edges.map(e=>({...e,inferred:false}));
+    // Collapse only terminal transit nodes on the finished-product path to
+    // the demand location. Source rows and route facts remain in the registry.
+    const finishedSites=new Set(nodes.filter(x=>x.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod)).map(x=>x.key));
+    const byKey=new Map(nodes.map(x=>[x.key,x]));
+    const demand=nodes.find(x=>x.loc&&x.loc===order.loc&&!x.local.length);
+    const hidden=new Set();
+    if(demand&&finishedSites.size){
+      const incoming=new Map(),outgoing=new Map();
+      for(const e of edges){if(!incoming.has(e.to))incoming.set(e.to,[]);incoming.get(e.to).push(e);if(!outgoing.has(e.from))outgoing.set(e.from,[]);outgoing.get(e.from).push(e)}
+      // Only a terminal corridor exclusively carrying the order product is
+      // collapsed. Mixed-material and branching transit nodes remain visible.
+      const safe=n=>(incoming.get(n)||[]).every(e=>e.pr===order.prod)&&(outgoing.get(n)||[]).every(e=>e.pr===order.prod&&hidden.has(e.to));
+      if(safe(demand.key)){
+        const q=[demand.key];hidden.add(demand.key);
+        for(let i=0;i<q.length;i++)for(const e of incoming.get(q[i])||[]){const n=byKey.get(e.from);if(n&&!n.local.length&&!hidden.has(n.key)&&safe(n.key)){hidden.add(n.key);q.push(n.key)}}
+        // Only an observed direct leg is mapped onto the order card. Other
+        // collapsed paths get a separately labelled inferred relationship.
+        edges=edges.filter(e=>!hidden.has(e.from)).flatMap(e=>hidden.has(e.to)?(e.to===demand.key&&finishedSites.has(e.from)?[{...e,to:orderKey,orderDestination:true}]:[]):[e]);
+        nodes=nodes.filter(n=>!hidden.has(n.key));
+      }
+    }
     const root={key:orderKey,title:order.prod||'Заказ',loc:'',role:'Заказ',stage:'client',classicLevel:0,rows:[],local:[],v:n(order.sal),cost:n(order.cost),metric:n(order.sal).toLocaleString('ru-RU',{maximumFractionDigits:2})+' т',details:['Клиент: '+(order.cl||'не указан'),'Отгрузка: '+n(order.sal)+' т','Себестоимость заказа: '+n(order.cost)+' ₽']};
     const stage=site=>site.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod)?1:site.local.some(s=>s.type==='production')?2:site.local.some(s=>s.type==='procurement')?3:site.loc===order.loc?1:2;
     nodes.forEach(site=>{site.classicLevel=stage(site)});
@@ -231,10 +252,11 @@
     const join=(a,b)=>{a=find(a);b=find(b);if(a!==b)parent.set(a,b)};
     edges.forEach(e=>join(e.from,e.to));
     const add=(from,to,reason)=>{const key='INFERRED:'+JSON.stringify([from.key,to.key]);edges.push({key,from:from.key,to:to.key,inferred:true,v:0,cost:0,rows:[],label:'Предположительная связь',title:from.title+' → '+to.title,details:['Предположительная бизнес-связь: '+reason,'Не подтверждает физическое перемещение, объём или расход компонентов.']});join(from.key,to.key)};
-    const demand=nodes.find(x=>x.loc&&order.loc&&x.loc===order.loc);
+    const visibleDemand=nodes.find(x=>x.loc&&order.loc&&x.loc===order.loc);
     const finished=nodes.filter(x=>x.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod));
-    if(finished.length){for(const site of finished){add(site,root,'выпуск продукта заказа; распределение отгрузки не подтверждено');const edge=edges[edges.length-1];edge.v=sum(site.local.filter(s=>s.type==='production'&&s.pr===order.prod),s=>s.v);edge.details.push('Выпуск продукта: '+edge.v+' т. Это не доказательство отгрузки с завода.')}}
-    else if(demand)add(demand,root,'локация спроса и заказ');
+    const directToOrder=new Set(edges.filter(e=>e.to===root.key&&!e.inferred).map(e=>e.from));
+    if(finished.length){for(const site of finished){if(directToOrder.has(site.key))continue;add(site,root,'выпуск продукта заказа; распределение отгрузки не подтверждено');const edge=edges[edges.length-1];edge.v=sum(site.local.filter(s=>s.type==='production'&&s.pr===order.prod),s=>s.v);edge.details.push('Выпуск продукта: '+edge.v+' т. Это не доказательство отгрузки с завода.')}}
+    else if(visibleDemand)add(visibleDemand,root,'локация спроса и заказ');
     const candidates=finished.length?finished:nodes.filter(x=>x.local.some(s=>s.type==='procurement'&&order.prod&&s.pr===order.prod));
     const steps=candidates.flatMap(x=>x.local.filter(s=>s.pr===order.prod&&(s.type==='production'||s.type==='procurement')));
     const total=sum(steps,s=>s.v),expected=n(order.sal);

@@ -154,7 +154,7 @@ test('бизнес-цепочка соединяет компоненты, от�
  const ops=[{o:1,p:0,type:'production',oid:'A.1',pl:'P1',pr:'F',v:40,cost:20},{o:1,p:0,type:'production',oid:'A.2',pl:'P2',pr:'F',v:60,cost:30},{o:1,p:0,type:'procurement',oid:'B.1',pl:'V',pr:'S',v:100,cost:10},move('P1','D',{oid:'C',pr:'F',v:40})];
  const m=C.businessNetwork(ops,{id:1,prod:'F',loc:'D',sal:100,cost:160});const root=m.nodes.find(n=>n.key.startsWith('ORDER:'));
  assert.equal(root.warning,undefined);assert.equal(m.edges.filter(e=>!e.inferred).length,1);
- const outputs=m.edges.filter(e=>e.inferred&&e.to===root.key&&e.v>0);assert.deepEqual(outputs.map(e=>e.v).sort((a,b)=>a-b),[40,60]);
+ const outputs=m.edges.filter(e=>e.to===root.key&&e.v>0);assert.deepEqual(outputs.map(e=>e.v).sort((a,b)=>a-b),[40,60]);
  assert.ok(m.edges.filter(e=>e.inferred).every(e=>e.details.join(' ').toLowerCase().includes('не подтверждает')));
  const adjacent=new Map(m.nodes.map(n=>[n.key,[]]));m.edges.forEach(e=>{adjacent.get(e.from).push(e.to);adjacent.get(e.to).push(e.from)});
  const seen=new Set([root.key]),q=[root.key];for(let i=0;i<q.length;i++)for(const k of adjacent.get(q[i]))if(!seen.has(k)){seen.add(k);q.push(k)}
@@ -180,4 +180,16 @@ test('выпуск и выход одного материала сравнив�
  let model=C.businessNetwork([produce,move('A','B',{v:94,pr:'M'})],{id:1,prod:'M',sal:100});
  const a=model.nodes.find(n=>n.loc==='A');assert.equal(a.warning.percent,6);assert.match(a.warning.basis,/выпуск/);
  model=C.businessNetwork([produce],{id:1,prod:'M',sal:100});assert.equal(model.nodes.find(n=>n.loc==='A').warning,undefined);
+});
+
+test('терминальный транзит сворачивается, но ветвящиеся и смешанные маршруты не удаляются',()=>{
+ const prod={o:1,p:0,type:'production',oid:'P',pl:'Factory',pr:'F',v:100,cost:1};
+ const ord={id:1,prod:'F',loc:'Demand',sal:100};
+ const transit=[move('Factory','Dispatch',{oid:'T1',pr:'F',v:100}),move('Dispatch','Demand',{oid:'T2',pr:'F',v:100})];
+ let m=C.businessNetwork([prod,...transit],ord);assert.ok(!m.nodes.some(n=>['Dispatch','Demand'].includes(n.loc)));
+ assert.equal(m.edges.filter(e=>e.inferred&&e.to.startsWith('ORDER:')).length,1);assert.equal(transit.length,2);
+ m=C.businessNetwork([prod,...transit,move('Dispatch','Other',{oid:'T3',pr:'X'})],ord);
+ assert.ok(m.nodes.some(n=>n.loc==='Dispatch'));assert.ok(m.edges.some(e=>e.pr==='X'));
+ const direct=C.businessNetwork([prod,move('Factory','Demand',{oid:'D',pr:'F',v:100})],ord);
+ assert.ok(direct.edges.some(e=>e.orderDestination&&!e.inferred&&e.v===100));
 });

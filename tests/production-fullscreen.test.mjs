@@ -102,7 +102,7 @@ test('графики «Производства» сохраняют top-N в с
       plants:new Set(O.map(r=>r.pl)).size,
       routes:new Set(O.map(r=>r.rt).filter(Boolean)).size,
       products:new Set(O.map(r=>r.pr)).size,
-      capacities:DS.capacity.length,
+      capacities:DS.capacity.filter(c=>c.util!==0||c.isBlocked).length,
       capPlants:new Set(DS.capacity.map(c=>c.pl)).size
     });
   })()`));

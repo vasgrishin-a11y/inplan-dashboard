@@ -433,7 +433,7 @@ test('выбор узла на графе потоков показывает в
     const O=fOps().filter(r=>r.type==='movement');
     const legs=[...new Set(O.map(r=>r.fr+'>'+r.to))].map(s=>({fr:s.split('>')[0],to:s.split('>')[1]}));
     const plants=[...new Set(legs.map(l=>l.fr).concat(legs.map(l=>l.to)))]
-      .filter(n=>n.startsWith('Plant_')
+      .filter(n=>DS.ops.some(o=>o.type==='production'&&o.pl===n)
         && legs.some(l=>l.to===n) && legs.some(l=>l.fr===n));
     return plants[0]||null;
   })())`));
