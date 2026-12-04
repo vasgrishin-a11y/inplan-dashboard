@@ -496,3 +496,63 @@ test('логистика: итоги этапов совпадают с филь
  a.d.querySelector('[data-ltm="Truck"]').click();await a.tick();strip=a.d.querySelector('.logistics-stage-totals');assert.match(strip.textContent,/210,00 т/);assert.match(strip.textContent,/99.750,00 ₽/);
  assert.equal(strip.querySelector('[data-logistics-stage="inbound"]'),null);assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
+
+test('финансовая сверка: итог заказа и сумма ресурсов независимы (синтетический пример 532,7 / 602 млн)', async t=>{
+  const a=await app(t);
+  // Это НЕ выгрузка 4899: числа из сообщения иллюстрируют две разные базы.
+  // Один физический шаг на двух ресурсах: объём max=100, затраты sum=602 млн.
+  const source={name:'Синтетическая сверка',orders:[{id:1,p:0,prod:'FG',loc:'Client',cl:'Тест',dem:100,sal:100,unm:0,cost:532700000,rev:700000000,mar:167300000,cpt:5327000}],ops:[
+    {o:1,p:0,t:'pd',oid:'A',pr:'FG',pl:'Plant',rs:'R1',v:100,r:4000000},
+    {o:1,p:0,t:'pd',oid:'A',pr:'FG',pl:'Plant',rs:'R2',v:100,r:2020000},
+    {o:1,p:0,t:'st',oid:'B',pr:'FG',pl:'Plant',v:100,r:1}
+  ]};
+  a.ev(`DS=build(${JSON.stringify(source)}); SELECTED_ORDER_ID=1; TREE_VIEW_MODE='stages'; TREE_OP_TYPE_FILTER='all';`);
+  await a.go('tree');
+  const costs=a.json('InplanChain.costs(DS.ops,DS.orders[0])');
+  assert.equal(costs.total,532700000);
+  assert.equal(costs.detail,602000000);
+  assert.equal(costs.residual,-69300000);
+  assert.equal(costs.financeGap,0);
+  assert.equal(a.ev('InplanChain.steps(DS.ops).find(s=>s.type==="production").v'),100);
+  const warn=a.d.querySelector('.order-cost-strip .cost-warning');
+  assert.ok(warn,'расхождение не скрыто и не распределено по операциям');
+  assert.match(warn.title.replace(/[\s\u00a0\u202f]/g,''),/Разница:-69300000/);
+  assert.equal(a.ev('DS.orders[0].cost'),532700000,'граф не подменяет исходную себестоимость суммой операций');
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('проверка исходной себестоимости в цепочке: схема датасета, гипотезы без изменения сумм и безопасный вывод',async t=>{
+  const a=await app(t);
+  a.ev(`DS.src='clickhouse'; DS.schema='data_public_4899'; DS.orders[0].financeVariants=2; CHX.cfg.base='data_public_other';
+    CHX.auditOrderCosts=async (id,db)=>({db,orderId:id,...InplanChain.auditSourceCosts([
+      {order_id:id,order_operation_id:'<img src=x onerror=alert(1)>',resource:'R1',operation_type:'production',order_operation_volume:100,cost_rate_of_operation:3000,cost_of_demand:300000,revenue:400000,total_margin:100000},
+      {order_id:id,order_operation_id:'<img src=x onerror=alert(1)>',resource:'R2',operation_type:'production',order_operation_volume:100,cost_rate_of_operation:3000,cost_of_demand:300000,revenue:400000,total_margin:100000}
+    ])});`);
+  await a.go('tree');
+  assert.match(a.d.getElementById('orderCostAudit').textContent,/разных финансовых наборов: 2/);
+  const original=a.json('DS.orders[0]'),costs=a.json('DS.ops.map(r=>r.cost)');
+  await a.click('checkOrderCosts');
+  const result=a.d.getElementById('orderCostAuditResult');
+  assert.match(result.textContent,/data_public_4899/);assert.doesNotMatch(result.textContent,/data_public_other/);
+  assert.match(result.textContent,/Гипотеза/);assert.match(result.textContent,/не доказанные дубли/);
+  assert.match(result.textContent,/Для синхронизации повторно загрузите версию/);
+  assert.equal(result.querySelector('img'),null,'ID исходной операции не исполняется как HTML');
+  assert.deepEqual(a.json('DS.orders[0]'),original);assert.deepEqual(a.json('DS.ops.map(r=>r.cost)'),costs);
+  assert.equal(a.d.getElementById('checkOrderCosts').disabled,false);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('асинхронная проверка не переносит результат на другой заказ и честно сообщает об ошибке',async t=>{
+  const a=await app(t);
+  a.ev(`DS.src='clickhouse';DS.schema='data_public_4899';window.auditResolve=null;CHX.auditOrderCosts=()=>new Promise(resolve=>window.auditResolve=resolve);`);
+  await a.go('tree');await a.click('checkOrderCosts');
+  assert.equal(a.d.getElementById('checkOrderCosts').disabled,true);
+  a.ev(`DS.orders.push({...DS.orders[0],id:4074});SELECTED_ORDER_ID=4074;render();`);await a.tick();
+  a.ev(`window.auditResolve({db:'data_public_4899',orderId:4073,...InplanChain.auditSourceCosts([])});`);await a.tick();
+  assert.equal(a.d.getElementById('orderCostAuditResult').textContent,'');
+  a.ev(`CHX.auditOrderCosts=async()=>{throw new Error('ClickHouse 400: отказ')};`);
+  await a.click('checkOrderCosts');
+  assert.match(a.d.getElementById('orderCostAuditResult').textContent,/Проверка не выполнена: ClickHouse 400: отказ/);
+  assert.equal(a.d.getElementById('checkOrderCosts').disabled,false);
+  assert.equal(a.errors.length,0,a.errors.join('\n'));
+});

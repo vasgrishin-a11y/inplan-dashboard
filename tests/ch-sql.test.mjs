@@ -166,6 +166,10 @@ async function loadCH(opts = {}) {
   w.fetch = async (url, requestOptions) => {
     const sql = String((requestOptions && requestOptions.body) || '');
     captured.push(sql);
+    /* Упрощённый single-query guard прокси: это модель совместимости,
+       а не утверждение о реализации внешнего production-прокси. */
+    if (opts.singleSelect && (!/^\s*(SELECT|SHOW)\b/i.test(sql) || sql.includes(';')))
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: 'Only a single SELECT or SHOW query is supported' }) };
     /* типопроверка, как в реальном CH: OrZero/OrNull не для Decimal */
     const err = rejectSql(sql);
     if (err) return { ok: false, status: 500, text: async () => JSON.stringify(err) };
@@ -209,8 +213,7 @@ test('агрегат demand_coverage проходит типовую прове�
 
   /* SQL агрегата: приведение toFloat64 (OrZero для Decimal запрещён),
      допуски 1e-9, счётчики опозданий — среди полностью покрытых.
-     Комментарии в шаблоне уезжают в запрос (CH их легально игнорирует),
-     поэтому ищем именно ВЫЗОВ функции, а не слово в комментарии. */
+     Пояснения классификации находятся в JS, не в отправляемом SQL. */
   const dcSql = ctx.captured.find((s) => /fullyUncoveredOrders/.test(s));
   assert.ok(dcSql, 'агрегат demand_coverage запрошен');
   assert.ok(!/to\w+Or(?:Zero|Null)\s*\(/.test(dcSql), 'в SQL нет вызовов OrZero/OrNull (только String-аргументы)');
@@ -291,4 +294,55 @@ test('capacity_view_sp: фонд и загрузка учитывают скла
     'коды видов ресурса преобразуются в читаемые категории');
   assert.doesNotMatch(src, /Math\.min\(1,\s*load\/avail\)/,
     'утилизация выше 100% не обрезается');
+});
+
+
+test('demand_coverage совместим с single-SELECT прокси: комментарии с ; не отправляются', async (t) => {
+  const ctx = await loadCH({ singleSelect: true });
+  t.after(ctx.close);
+  const dcSql = ctx.captured.find(s => /AS fullyUncoveredOrders/.test(s));
+  assert.ok(dcSql, 'отправлен агрегат покрытия');
+  assert.doesNotMatch(dcSql, /;|\/\*|\*\//, 'в SQL агрегата нет комментариев и разделителей операторов');
+  assert.equal(ctx.ev('CHX.loaded.demand_coverage'), true, 'покрытие загружено через строгий прокси');
+  assert.equal(ctx.ev('CHX.versions[0].agg.totals.cov.demUnc'), 6000, 'исходный итог спроса не потерян');
+  assert.equal(ctx.ev('CHX.versions[0].agg.totals.cov.orderRows'), 100, 'классификация заказов сохранена');
+  assert.deepEqual(ctx.warnings().filter(x => /ClickHouse 400|single SELECT|^demand_coverage:/i.test(x)), []);
+});
+
+test('финансовые поля заказа и агрегатов выбираются одним argMax(tuple), а неоднозначность учитывается явно', async (t) => {
+  const ctx=await loadCH();t.after(ctx.close);
+  const detail=ctx.captured.find(s=>/SELECT order_id AS id/.test(s));
+  const aggregate=ctx.captured.find(s=>/count\(\) AS orders/.test(s));
+  for(const sql of [detail,aggregate]){
+    assert.ok(sql);assert.match(sql,/argMax\(tuple\(/);
+    assert.match(sql,/tuple\(_md\.`update_date_time`, ifNull\(toString\(_md\.`order_operation_id`\)/);
+    assert.doesNotMatch(sql,/any\((?:abs\()?`(?:revenue|cost_of_demand|total_margin)`/);
+    assert.match(sql,/uniqExact\(tuple\(_md\.`revenue`, _md\.`cost_of_demand`, _md\.`total_margin`/);
+  }
+  assert.match(aggregate,/countIf\(o_finVariants > 1\) AS orderFinanceConflicts/);
+});
+
+test('аудит читает сырые ставки одним SELECT из явно указанной схемы, с CDC-дедупликацией до исключения удалённых', async (t)=>{
+  const ctx=await loadCH();t.after(ctx.close);
+  ctx.window.CHX.cfg.base='data_public_other';
+  const a=await ctx.window.CHX.auditOrderCosts(1,'data_public_4899');
+  assert.equal(a.db,'data_public_4899');
+  const sql=ctx.captured.at(-1);
+  assert.match(sql,/`data_public_4899`\.`marking_demand`/);
+  assert.match(sql,/`order_id` = 1/);
+  assert.match(sql,/ORDER BY update_date_time DESC LIMIT 1 BY `order_id`, `order_operation_id`, `resource`\) WHERE is_deleted = 0/);
+  assert.doesNotMatch(sql,/abs\(|;|\/\*/);
+  await assert.rejects(ctx.window.CHX.auditOrderCosts('1;DROP TABLE x','data_public_4899'),/Некорректный номер/);
+});
+
+test('реальный ClickHouse: единая финансовая строка, NULL, CDC и одинаковый результат в деталях и агрегатах', {
+  skip: !process.env.INPLAN_CHDB_PATH && 'нужен optional chdb: задать INPLAN_CHDB_PATH',
+}, async t=>{
+  const ctx=await loadCH();t.after(ctx.close);
+  const {spawnSync}=await import('node:child_process');
+  const sql={detail:ctx.captured.find(s=>/SELECT order_id AS id/.test(s)),aggregate:ctx.captured.find(s=>/count\(\) AS orders/.test(s))};
+  const result=spawnSync('python3',[path.join(ROOT,'tests/clickhouse-costs.integration.py')],{
+    input:JSON.stringify(sql),encoding:'utf8',env:{...process.env,PYTHONPATH:process.env.INPLAN_CHDB_PATH},timeout:60000,
+  });
+  assert.equal(result.status,0,result.stderr+'\n'+result.stdout);
 });
