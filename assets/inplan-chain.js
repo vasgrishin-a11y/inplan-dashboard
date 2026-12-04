@@ -181,6 +181,52 @@
       financeGap: n(order.rev) - n(order.cost) - n(order.mar) };
   }
 
+  // Диагностика СЫРЫХ актуальных marking_demand, до abs()/нормализации.
+  // Альтернативные суммы — проверяемые гипотезы, не автоматическая подгонка.
+  function auditSourceCosts(rows) {
+    const present = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    const val = v => present(v) ? Number(v) : null;
+    const rowKey = r => [String(r.update_date_time || ''), String(r.order_operation_id ?? ''), String(r.resource ?? '')];
+    const cmp = (a,b) => { const x=rowKey(a),y=rowKey(b);for(let i=0;i<x.length;i++){if(x[i]<y[i])return -1;if(x[i]>y[i])return 1}return 0 };
+    let latest = null;
+    const variants = new Set(), orderCosts = new Set();
+    for(const r of rows){
+      if(!latest || cmp(r,latest)>0)latest=r;
+      variants.add(JSON.stringify(['revenue','cost_of_demand','total_margin','results_sale','cost_per_unit_order'].map(k=>val(r[k]))));
+      orderCosts.add(val(r.cost_of_demand));
+    }
+    const reported = latest ? val(latest.cost_of_demand) : null;
+    const total = reported === null ? null : Math.abs(reported);
+    const ops = rows.map(r=>({o:r.order_id,p:r.demand_period,oid:r.order_operation_id,type:String(r.operation_type||'').toLowerCase(),
+      pr:r.product,pl:r.location,fr:r.loc_from,to:r.loc_to,tm:r.transport_type,rt:r.bom_num,rs:r.resource,
+      v:n(r.order_operation_volume),r:n(r.cost_rate_of_operation),rc:n(r.resource_consumption_operation)}));
+    const included = o => TYPES.includes(o.type) && (Math.abs(o.v)>1e-9 || Math.abs(o.rc)>1e-9);
+    const price = o => Math.abs(o.r)<=1 ? 0 : Math.abs(o.r)*o.v;
+    const detailOps = ops.filter(included).map(o=>({...o,cost:price(o)}));
+    const detail = sum(detailOps,o=>o.cost);
+    const signedNet = Math.abs(sum(detailOps,o=>Math.abs(o.r)<=1?0:o.r*o.v));
+    const multi = steps(detailOps).filter(s=>s.rows.length>1);
+    const repeated = multi.filter(s=>s.oid && s.rows.every(r=>r.r===s.rows[0].r && r.v===s.rows[0].v));
+    const resourceRepeatEffect = sum(repeated,s=>s.cost-s.rows[0].cost);
+    const resourceOnce = detail-resourceRepeatEffect;
+    const candidates = [{id:'current',label:'Текущий расчёт: Σ |тариф| × объём',cost:detail},
+      {id:'signed',label:'Гипотеза: |Σ тариф × объём| (знаки сохранены)',cost:signedNet},
+      {id:'resource-once',label:'Гипотеза: одинаковая ставка шага учтена один раз',cost:resourceOnce}]
+      .map(c=>({...c,gap:total===null?null:c.cost-total,matches:total!==null&&Math.abs(c.cost-total)<=1.005}));
+    const rev=latest?val(latest.revenue):null,mar=latest?val(latest.total_margin):null;
+    return {rows:rows.length,operationRows:detailOps.length,financeVariants:variants.size,orderCosts:[...orderCosts],total,
+      financeGap:total===null||rev===null||mar===null?null:rev-total-mar,
+      detail,residual:total===null?null:total-detail,candidates,
+      missingRateOrVolume:rows.filter(r=>!present(r.cost_rate_of_operation)||!present(r.order_operation_volume)).length,
+      negativeRateRows:detailOps.filter(o=>o.r < -1).length,
+      excludedCost:sum(ops.filter(o=>!included(o)),price),
+      byType:TYPES.map(type=>({type,cost:sum(detailOps.filter(o=>o.type===type),o=>o.cost)})),
+      repeatedStepCount:repeated.length,resourceRepeatEffect,
+      repeatedSteps:repeated.slice().sort((a,b)=>Math.abs(b.cost)-Math.abs(a.cost)).slice(0,20).map(s=>({
+        oid:s.oid,type:s.type,product:s.pr,resources:s.rows.map(r=>r.rs),rows:s.rows.length,rate:s.r,volume:s.v,cost:s.cost})),
+      note:'Численное совпадение гипотезы не доказывает её бизнес-корректность. Значения заказа и операций не изменены.'};
+  }
+
   function roles(ops, orders = []) {
     const suppliers = new Set(), plants = new Set(), warehouses = new Set();
     ops.filter(hasActivity).forEach(o => {
@@ -296,5 +342,5 @@
     for(const item of sorted){if(selected.length>=10||cumulative>=total*.8)break;selected.push(item);cumulative+=n(item.value)}
     return {items:selected,total,cumulative,share:total?cumulative/total:0};
   }
-  root.InplanChain = { TYPES, LABELS, steps, hasActivity, activeSteps, businessTitle, network, routeLayout, hierarchy, costs, roles, layer, breakdown, businessNetwork, pareto80 };
+  root.InplanChain = { TYPES, LABELS, steps, hasActivity, activeSteps, businessTitle, network, routeLayout, hierarchy, costs, auditSourceCosts, roles, layer, breakdown, businessNetwork, pareto80 };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

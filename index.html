@@ -7004,6 +7004,30 @@ function businessChainModel(ops,ord){
   columns.forEach(c=>c.nodes.sort((a,b)=>a.title.localeCompare(b.title)));
   return {...graph,columns:columns.filter(c=>c.nodes.length),order:ord};
 }
+function orderCostAuditHTML(ord){
+  const live=DS&&DS.src==='clickhouse'&&DS.schema&&window.CHX&&CHX.auditOrderCosts&&!ord.independentOnly;
+  return `<details class="card w" id="orderCostAudit" style="margin-top:12px"><summary>Проверка расчёта себестоимости</summary>
+    <p>Итог заказа — <code>cost_of_demand</code>; детализация — сумма затрат ресурсных строк. Итоги не подгоняются друг к другу.</p>
+    ${num(ord.financeVariants)>1?`<p class="neg">В актуальных строках заказа обнаружено разных финансовых наборов: ${nf(ord.financeVariants)}. Итог выбран из одной последней строки; источник требует проверки.</p>`:''}
+    ${live?`<button type="button" class="btn" id="checkOrderCosts">Перепроверить по marking_demand</button>`:'<p class="sub">Повторное чтение сырых ставок доступно для версии, загруженной из ClickHouse.</p>'}
+    <div id="orderCostAuditResult" role="status" aria-live="polite"></div></details>`;
+}
+function orderCostAuditResultHTML(a,loadedOrder,loadedOps){
+  if(!a.rows)return '<p class="neg">Актуальных строк заказа не найдено. Нулевые затраты не подтверждены.</p>';
+  const money=v=>v===null?'нет данных':nf(v,2)+' ₽';
+  const loaded=InplanChain.costs(loadedOps,loadedOrder);
+  const changed=a.total===null||Math.abs(a.total-loaded.total)>1.005||Math.abs(a.detail-loaded.detail)>1.005;
+  return `<p><b>${esc(a.db)} · заказ №${nf(a.orderId)}</b> · актуальных строк: ${nf(a.rows)}; строк операций: ${nf(a.operationRows)}. Финансовых наборов: <b>${nf(a.financeVariants)}</b>.</p>
+    <p>Себестоимость из последней строки: <b>${money(a.total)}</b>. Сверка «выручка − себестоимость − маржа»: ${money(a.financeGap)}.</p>
+    ${a.financeVariants>1?'<p class="neg">Финансовые поля в исходных строках различаются. Последняя строка обеспечивает воспроизводимость, но не доказывает корректность публикации.</p>':''}
+    ${changed?'<p class="mid">Повторно прочитанные итоги отличаются от загруженной страницы либо финансовый итог отсутствует. Для синхронизации повторно загрузите версию. Значения страницы не изменены.</p>':''}
+    ${a.missingRateOrVolume?`<p class="neg">Строк без числового тарифа или объёма: ${nf(a.missingRateOrVolume)}. Полнота расчёта не подтверждена.</p>`:''}
+    <div style="overflow:auto"><table><thead><tr><th>Метод расчёта</th><th>Сумма</th><th>Сумма − итог заказа</th></tr></thead><tbody>${a.candidates.map(c=>`<tr><td>${esc(c.label)}${c.matches?' · численно совпадает':''}</td><td>${money(c.cost)}</td><td>${money(c.gap)}</td></tr>`).join('')}</tbody></table></div>
+    <p>Отрицательных ставок: ${nf(a.negativeRateRows)}. Шагов с одинаковыми ставками и объёмами на нескольких строках ресурсов: ${nf(a.repeatedStepCount)}. Это кандидаты на проверку, не доказанные дубли.</p>
+    <p>${a.byType.map(t=>esc(InplanChain.LABELS[t.type])+': '+money(t.cost)).join(' · ')}. Расчётная стоимость исключённых строк: ${money(a.excludedCost)}.</p>
+    ${a.repeatedSteps.length?`<details><summary>Шаги с повторяющимися ставками (до 20)</summary><ul>${a.repeatedSteps.map(s=>`<li>${esc(s.oid)} · ${esc(s.product||'Материал не указан')} · строк: ${nf(s.rows)} · ресурсы: ${esc(s.resources.join(', '))} · затраты: ${money(s.cost)}</li>`).join('')}</ul></details>`:''}
+    <p class="sub">${esc(a.note)} Расход ресурса не подставляется вместо объёма без подтверждения единицы ставки.</p>`;
+}
 function tabTREE(){
   const orders=fOrders();
   if(!orders.length)return '<div class="empty">Нет доступных заказов под текущими фильтрами</div>';
@@ -7174,6 +7198,7 @@ function tabTREE(){
     ${TREE_VIEW_MODE==='waterfall'?`${waterfallBreakdownHTML(curOpsAll,curOrd)}${stageTotalsHTML(curOpsAll,curOrd)}`:''}
     <div class="dq w" id="treeClipWarn" style="display:none;margin-top:8px"></div>
   </div>
+  ${!isCustomMode?orderCostAuditHTML(curOrd):''}
   <div class="card w" style="margin-top:12px">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
       <div>
@@ -7230,6 +7255,18 @@ function tabTREE(){
         onClear:()=>{TREE_FOCUSED_KEY=null;render()}
       });
     }
+    if($('#checkOrderCosts'))$('#checkOrderCosts').onclick=async e=>{
+      const button=e.currentTarget,result=$('#orderCostAuditResult'),source=DS,db=DS.schema;
+      button.disabled=true;result.textContent='Проверка исходных строк…';
+      try{
+        const audit=await CHX.auditOrderCosts(curOrd.id,db);
+        // Не переносим результат на другой заказ/версию после асинхронного чтения.
+        if(DS===source&&$('#orderCostAuditResult')===result)
+          result.innerHTML=orderCostAuditResultHTML(audit,curOrd,curOpsAll);
+      }catch(err){
+        if(DS===source&&$('#orderCostAuditResult')===result)result.textContent='Проверка не выполнена: '+err.message;
+      }finally{button.disabled=false}
+    };
     $('#treeOrderSelect').onchange=e=>{SELECTED_ORDER_ID=+e.target.value;TREE_FOCUSED_KEY=null;render()};
     if($('#treeResetFocus'))$('#treeResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};
     if($('#tblResetFocus'))$('#tblResetFocus').onclick=()=>{TREE_FOCUSED_KEY=null;render()};

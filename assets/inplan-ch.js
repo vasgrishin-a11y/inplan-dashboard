@@ -288,6 +288,27 @@ function src(db, tbl, extraWhere, selectCols){
   return `(SELECT ${outerProj} FROM (${inner}) WHERE ${outerWhere.join(' AND ')})`;
 }
 
+/* Все поля заказа берём из ОДНОЙ последней живой строки, не отдельными
+   any(): при различающихся значениях / NULL это могло собирать несуществующий
+   финансовый итог. Одинаковый tie-break используется в деталях и агрегатах.
+   tuple сохраняет NULL внутри строки (argMax отдельного поля пропускает NULL).
+   Это воспроизводимый выбор, не способ скрыть противоречивые исходные итоги. */
+function orderSnapshotValue(cols, has){
+  has = has || (()=>true);
+  const fields = cols.filter(has);
+  const col = c => '_md.'+q(c);
+  const row = `argMax(tuple(${fields.map(col).join(', ')}), tuple(${col('update_date_time')}, ifNull(toString(${col('order_operation_id')}), ''), ifNull(toString(${col('resource')}), '')))`;
+  return (col, fallback) => {
+    const i = fields.indexOf(col);
+    return i < 0 ? fallback : `tupleElement(${row}, ${i+1})`;
+  };
+}
+function financeVariantsSql(has){
+  has = has || (()=>true);
+  const cols = ['revenue','cost_of_demand','total_margin','results_sale','cost_per_unit_order'].filter(has);
+  return cols.length ? `uniqExact(tuple(${cols.map(c=>'_md.'+q(c)).join(', ')}))` : '0';
+}
+
 /* Кэшированный набор столбцов marking_demand для конкретной базы:
    убирает повторные запросы в system.columns между агрегатами, сводкой
    заказов и детализацией основной схемы. */
@@ -686,19 +707,20 @@ async function loadVersionAgg(db, gran){
      алиасы глобально по запросу, и если подзапрос даёт колонку «unm», а внешняя
      выборка объявляет sum(unm) AS unm, то внутри sum(unm*mpt) «unm» разворачивается
      в sum(unm) → ILLEGAL_AGGREGATION (ошибка 184). Префикс разрывает конфликт. */
+  const snapshot = orderSnapshotValue(['demand_period','demand_product','demand_client','demand_location','demand_volume','results_sale','unsatisfied_demand','revenue','cost_of_demand','total_margin','margin_per_unit']);
   const ordSub = `(SELECT order_id,
-      any(${q('demand_period')})   AS o_p,
-      any(${q('demand_product')})  AS o_prod,
-      any(${q('demand_client')})   AS o_cl,
-      any(${q('demand_location')}) AS o_loc,
-      any(${q('demand_volume')})   AS o_dem,
-      any(${q('results_sale')})    AS o_sal,
-      any(${q('unsatisfied_demand')}) AS o_unm,
-      any(${q('revenue')})         AS o_rev,
-      any(abs(${q('cost_of_demand')})) AS o_cost,
-      any(${q('total_margin')})    AS o_mar,
-      any(${q('margin_per_unit')}) AS o_mpt
-    FROM ${S_MD} GROUP BY order_id
+      ${snapshot('demand_period')}   AS o_p,
+      ${snapshot('demand_product')}  AS o_prod,
+      ${snapshot('demand_client')}   AS o_cl,
+      ${snapshot('demand_location')} AS o_loc,
+      ${snapshot('demand_volume')}   AS o_dem,
+      ${snapshot('results_sale')}    AS o_sal,
+      ${snapshot('unsatisfied_demand')} AS o_unm,
+      ${snapshot('revenue')}         AS o_rev,
+      abs(${snapshot('cost_of_demand')}) AS o_cost,
+      ${snapshot('total_margin')}    AS o_mar,
+      ${snapshot('margin_per_unit')} AS o_mpt, ${financeVariantsSql(c=>c!=='cost_per_unit_order')} AS o_finVariants
+    FROM ${S_MD} AS _md GROUP BY order_id
     HAVING abs(toFloat64(o_dem)) > ${ZERO_TOL_SQL}
         OR abs(toFloat64(o_sal)) > ${ZERO_TOL_SQL}
         OR abs(toFloat64(o_unm)) > ${ZERO_TOL_SQL})`;
@@ -728,6 +750,7 @@ async function loadVersionAgg(db, gran){
       sum(toFloat64(o_rev)) AS rev, sum(toFloat64(o_cost)) AS cost, sum(toFloat64(o_mar)) AS mar,
       sum(toFloat64(o_dem)) AS dem, sum(toFloat64(o_sal)) AS sal, sum(toFloat64(o_unm)) AS unm,
       sum(toFloat64(o_unm)*toFloat64(o_mpt)) AS lm,
+      countIf(o_finVariants > 1) AS orderFinanceConflicts,
       countIf(toFloat64(o_unm) <= 0.000000001) AS full,
       /* Классификация заказов плана по marking_demand — фолбэк для водопада
          по заказам, когда demand_coverage недоступна (или под фильтрами):
@@ -822,6 +845,29 @@ async function loadVersionAgg(db, gran){
       'date','periodtype'
     ]);
     const dcNonZero = `(abs(toFloat64(${q('fullfilleddemandqty')})) > ${ZERO_TOL_SQL} OR abs(toFloat64(${q('unfullfilleddemandqty')})) > ${ZERO_TOL_SQL})`;
+    /* Комментарии к классификации оставляем в JS, не в SQL: внешний прокси
+       может считать точки с запятой внутри SQL-комментариев разделителями
+       запросов и отвечать «Only a single SELECT or SHOW query is supported».
+       Это один SELECT; формулы и источники менять не нужно. */
+    /* Классификация заказов по demand_coverage (задача владельца 2026-10-05):
+       всего строк = все заказы неограниченного спроса;
+       100% не покрыто — fullfilleddemandqty = 0;
+       частично покрыто — unfullfilleddemandqty > 0 И fullfilleddemandqty > 0;
+       полностью покрыто — unfullfilleddemandqty = 0 И fullfilleddemandqty > 0.
+       Три группы — разбиение всех строк: A + B + C = orderRows (ловится
+       проверкой в «Данных и качестве»). Допуск 1e-9 — тот же, что у
+       countIf(unm <= 0.000000001) в marking_demand: Decimal(18,12) даёт
+       шум в двенадцатом знаке, и строгое «= 0» считало бы его данными.
+       Приведение — toFloat64, а НЕ toFloat64OrZero: функции с постфиксом
+       OrZero/OrNull принимают только String, а столбцы demand_coverage —
+       Decimal, и реальный ClickHouse отвечает «Code: 43. DB::Exception:
+       Illegal type Decimal ... should take String argument», роняя весь
+       агрегат вместе с demUnc (фолбэком PG) — ошибка продакшена 2026-10-05. */
+    /* Опоздания в заказах: считаем среди ПОЛНОСТЬЮ покрытых (решение
+       владельца 2026-10-05), чтобы водопад сходился:
+       План продаж (заказов) = В срок + Отгружено с опозданием.
+       lateOrdersAll — все строки с признаком опоздания (для тултипа:
+       сколько опозданий скрывается у частично покрытых). */
     const [cov, covP] = await Promise.all([
       chQuery(`SELECT
           sum(${q('fullfilleddemandqty')} + ${q('unfullfilleddemandqty')}) AS demUnc,
@@ -830,28 +876,9 @@ async function loadVersionAgg(db, gran){
           sum(${q('demandfullfilledintimeqty')}) AS inTime,
           sum(${q('demandfullfilledlateqty')})   AS late,
           count() AS orderRows,
-          /* Классификация заказов по demand_coverage (задача владельца 2026-10-05):
-             всего строк = все заказы неограниченного спроса;
-             100% не покрыто — fullfilleddemandqty = 0;
-             частично покрыто — unfullfilleddemandqty > 0 И fullfilleddemandqty > 0;
-             полностью покрыто — unfullfilleddemandqty = 0 И fullfilleddemandqty > 0.
-             Три группы — разбиение всех строк: A + B + C = orderRows (ловится
-             проверкой в «Данных и качестве»). Допуск 1e-9 — тот же, что у
-             countIf(unm <= 0.000000001) в marking_demand: Decimal(18,12) даёт
-             шум в двенадцатом знаке, и строгое «= 0» считало бы его данными.
-             Приведение — toFloat64, а НЕ toFloat64OrZero: функции с постфиксом
-             OrZero/OrNull принимают только String, а столбцы demand_coverage —
-             Decimal, и реальный ClickHouse отвечает «Code: 43. DB::Exception:
-             Illegal type Decimal ... should take String argument», роняя весь
-             агрегат вместе с demUnc (фолбэком PG) — ошибка продакшена 2026-10-05. */
           countIf(toFloat64(${q('fullfilleddemandqty')}) <= 0.000000001) AS fullyUncoveredOrders,
           countIf(toFloat64(${q('unfullfilleddemandqty')}) > 0.000000001 AND toFloat64(${q('fullfilleddemandqty')}) > 0.000000001) AS partiallyCoveredOrders,
           countIf(toFloat64(${q('unfullfilleddemandqty')}) <= 0.000000001 AND toFloat64(${q('fullfilleddemandqty')}) > 0.000000001) AS fullyCoveredOrders,
-          /* Опоздания в заказах: считаем среди ПОЛНОСТЬЮ покрытых (решение
-             владельца 2026-10-05), чтобы водопад сходился:
-             План продаж (заказов) = В срок + Отгружено с опозданием.
-             lateOrdersAll — все строки с признаком опоздания (для тултипа:
-             сколько опозданий скрывается у частично покрытых). */
           countIf(toFloat64(${q('demandfullfilledlateqty')}) > 0.000000001) AS lateOrdersAll,
           countIf(toFloat64(${q('unfullfilleddemandqty')}) <= 0.000000001 AND toFloat64(${q('fullfilleddemandqty')}) > 0.000000001 AND toFloat64(${q('demandfullfilledlateqty')}) > 0.000000001) AS lateFullyCoveredOrders,
           sum(${q('lostrevenue')})   AS lostRev,
@@ -990,6 +1017,9 @@ async function loadVersionAgg(db, gran){
     await Promise.all([totTask, msTask, opsTask, dimsTask, covTask, pgTask, capTask, rcTask, dcPenTask, tiPenTask, bomTask]);
 
   Object.assign(out.totals, tot[0]||{});
+  if(num(out.totals.orderFinanceConflicts)>0){
+    out.notes.push('marking_demand: '+out.totals.orderFinanceConflicts+' заказов с разными финансовыми итогами в актуальных строках; поля выбраны совместно из последней строки, требуется проверка источника');
+  }
 
   /* 8.1.1 итоговые финансы из margin_sales */
   if(msRes.ok){
@@ -1524,13 +1554,13 @@ async function loadMainDetail(db, gran, limitOrders){
   const mdSet = await getMarkingDemandCols(db);
   const mdCols = mdSet || new Set();
   const has = c => !mdCols.size || mdCols.has(String(c).toLowerCase());
-  const orNot = (col, fallback) => has(col) ? `any(${q(col)})` : fallback;
   const colOr = (col, fallback) => has(col) ? q(col) : fallback;
 
   const ordColNames = ['demand_period','demand_location','demand_product','demand_client',
     'demand_demandtype','dmdstream','demand_volume','results_sale','unsatisfied_demand',
     'price','cost_per_unit_order','margin_per_unit','revenue','cost_of_demand',
     'total_margin','demand_demandtypepriority','margin_per_hour'];
+  const orNot = orderSnapshotValue(ordColNames, has);
   const S_MD = src(db,'marking_demand', null, mdCols.size ? ordColNames.filter(has) : null);
 
   const ords = await chQuery(`SELECT order_id AS id,
@@ -1550,8 +1580,9 @@ async function loadMainDetail(db, gran, limitOrders){
       ${orNot('cost_of_demand','0')}     AS cost,
       ${orNot('total_margin','0')}       AS mar,
       ${orNot('demand_demandtypepriority','0')} AS prio,
-      ${orNot('margin_per_hour','0')}    AS mph
-    FROM ${S_MD} GROUP BY order_id
+      ${orNot('margin_per_hour','0')}    AS mph,
+      ${financeVariantsSql(has)} AS financeVariants
+    FROM ${S_MD} AS _md GROUP BY order_id
     HAVING abs(toFloat64(dem)) > ${ZERO_TOL_SQL}
         OR abs(toFloat64(sal)) > ${ZERO_TOL_SQL}
         OR abs(toFloat64(unm)) > ${ZERO_TOL_SQL}
@@ -1573,6 +1604,7 @@ async function loadMainDetail(db, gran, limitOrders){
     dem:num(r.dem), sal:num(r.sal), unm:num(r.unm),
     price:num(r.price), cpt:Math.abs(num(r.cpt)), mpt:num(r.mpt),
     rev:num(r.rev), cost:Math.abs(num(r.cost)), mar:num(r.mar),
+    financeVariants:num(r.financeVariants),
     mph:num(r.mph)
   })).filter(o => Math.abs(o.dem)>ZERO_TOL || Math.abs(o.sal)>ZERO_TOL || Math.abs(o.unm)>ZERO_TOL);
   if(!orders.length) throw new Error('В схеме '+db+' не найдено заказов в marking_demand');
@@ -1624,6 +1656,28 @@ async function loadMainDetail(db, gran, limitOrders){
   return {orders, ops};
 }
 CHX.loadMainDetail = loadMainDetail;
+
+/* Повторная сверка одного заказа по сырому marking_demand в текущем снимке БД.
+   Один SELECT, та же CDC-дедупликация, без финансовой нормализации до аудита.
+   db передаётся из DS.schema, а не из изменяемого выбора версии в модалке. */
+CHX.auditOrderCosts = async function(orderId, db){
+  if(!Number.isSafeInteger(Number(orderId)) || Number(orderId)<=0)
+    throw new Error('Некорректный номер заказа');
+  if(typeof db!=='string' || !db)throw new Error('Не указана схема загруженной версии');
+  const cols = await getMarkingDemandCols(db);
+  const required = ['operation_type','order_operation_volume','cost_rate_of_operation','cost_of_demand'];
+  const absent = cols && required.filter(c=>!cols.has(c));
+  if(absent && absent.length)throw new Error('Для проверки отсутствуют колонки: '+absent.join(', '));
+  const wanted = ['order_id','order_operation_id','resource','update_date_time',
+    'demand_period','operation_type','product','location','loc_from','loc_to',
+    'transport_type','bom_num','order_operation_volume','cost_rate_of_operation',
+    'resource_consumption_operation','revenue','cost_of_demand','total_margin','results_sale','cost_per_unit_order'];
+  const project = wanted.filter(c=>!cols || cols.has(c));
+  const rows = await chQuery(`SELECT ${project.map(q).join(', ')}
+    FROM ${src(db,'marking_demand', `${q('order_id')} = ${Number(orderId)}`, project)}`);
+  return {db,orderId:Number(orderId),checkedAt:new Date().toISOString(),...InplanChain.auditSourceCosts(rows)};
+};
+
 
 /* точечный drill-down: операции конкретного заказа (для «Цепочки заказа») */
 CHX.loadOpsForOrder = async function(orderId){
