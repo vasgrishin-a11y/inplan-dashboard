@@ -256,6 +256,16 @@ function uniqCols(cols){
    а для фильтров extraWhere сохраняется индексный/PREWHERE-отсев до сортировки. */
 function src(db, tbl, extraWhere, selectCols){
   const t = TABLES[tbl] || {};
+  const mdCols=tbl==='marking_demand' && CHX.state.mdColsByDb && CHX.state.mdColsByDb[db];
+  if(mdCols && mdCols.has('sys_id') && mdCols.has('mapper_run_id')){
+    const columns=Array.isArray(selectCols)&&selectCols.length
+      ?uniqCols(['order_id','order_operation_id','resource','update_date_time','sys_id','mapper_run_id'].concat(selectCols)):null;
+    const projection=columns?columns.map(q).join(', '):'*';
+    const orderFilter=extraWhere && /^`order_id`\s*(?:=|IN\b)/i.test(extraWhere.trim());
+    const physical=`SELECT * FROM ${q(db)}.${q(tbl)} FINAL WHERE is_deleted = 0${orderFilter?' AND ('+extraWhere+')':''}`;
+    const publication=`SELECT *, argMax(ifNull(mapper_run_id, ''), tuple(update_date_time, ifNull(mapper_run_id, ''))) OVER (PARTITION BY order_id) AS _latest_mapper FROM (${physical})`;
+    return `(SELECT ${projection} FROM (${publication}) WHERE ifNull(mapper_run_id, '') = _latest_mapper${extraWhere&&!orderFilter?' AND ('+extraWhere+')':''})`;
+  }
   const hasDedup = !!(t.dedupBy && t.dedupBy.length);
   let proj = '*';
   let outerProj = '*';
@@ -688,8 +698,74 @@ async function loadVersionOrderSummary(db,gran){
     .filter(r=>Math.abs(r.dem)>ZERO_TOL || Math.abs(r.sal)>ZERO_TOL || Math.abs(r.unm)>ZERO_TOL);
 }
 
+/* Server-side equivalent of InplanCosts: group budgets first, round once in
+   minor units, then aggregate types. Never scale already-aggregated types. */
+function allocatedOpsSql(db, cols, ordSub){
+  const keys=['order_id','order_operation_id','operation_type','product','location','loc_from','loc_to','transport_type','bom_num','period','compound_cost'];
+  const required=keys.concat(['cost_of_allocated','sys_id','resource_consumption_operation']);
+  if(!cols || !required.every(c=>cols.has(c)))return null;
+  const source=src(db,'marking_demand',null,uniqCols(required.concat(['order_operation_volume','cost_rate_of_operation'])));
+  return `SELECT * FROM (WITH
+    grouped AS (
+      SELECT ${keys.map(q).join(', ')}, min(toString(sys_id)) AS tie_key,
+        uniqExact(tuple(cost_of_allocated)) AS allocation_variants,
+        min(cost_of_allocated) AS first_allocation,
+        countIf(isNull(cost_of_allocated)) AS missing_allocations,
+        sum(ifNull(cost_of_allocated, 0)) AS allocation_sum,
+        sum(if(isNull(cost_of_allocated), if(abs(toFloat64(cost_rate_of_operation)) <= 1, 0,
+          abs(toFloat64(cost_rate_of_operation))*toFloat64(order_operation_volume)), 0)) AS missing_tariff,
+        sum(toFloat64(order_operation_volume)) AS volume_sum, count() AS row_count,
+        countIf(abs(toFloat64(cost_rate_of_operation)) <= 1) AS stub_count
+      FROM ${source}
+      WHERE abs(toFloat64(order_operation_volume)) > ${ZERO_TOL_SQL}
+        OR abs(toFloat64(resource_consumption_operation)) > ${ZERO_TOL_SQL}
+        OR abs(toFloat64(cost_of_allocated)) > ${ZERO_TOL_SQL}
+      GROUP BY ${keys.map(q).join(', ')}
+    ), weighted AS (
+      SELECT g.order_id AS alloc_order, lowerUTF8(ifNull(g.operation_type,'')) AS alloc_type,
+        g.tie_key AS alloc_tie, toInt128(round(toDecimal128(o.o_cost,6)*100)) AS target_cents,
+        if(g.allocation_variants=1 AND g.missing_allocations=0,
+          toInt128(toDecimal128(ifNull(g.first_allocation,0),6)*1000000)*if(o.o_cost_signed<0,-1,1),
+          toInt128(toDecimal128(g.allocation_sum,6)*1000000)*if(o.o_cost_signed<0,-1,1)
+            +toInt128(round(g.missing_tariff*1000000))) AS alloc_weight,
+        g.volume_sum AS alloc_volume, g.row_count AS alloc_rows, g.stub_count AS alloc_stubs
+      FROM grouped AS g INNER JOIN ${ordSub} AS o ON g.order_id=o.order_id
+    ), bases AS (
+      SELECT w.alloc_order AS base_order, sum(w.alloc_weight) AS base_weight FROM weighted AS w GROUP BY w.alloc_order
+    ), prepared AS (
+      SELECT w.alloc_order,w.alloc_type,w.alloc_tie,w.target_cents,
+        if(b.base_weight>0,w.alloc_weight,toInt128(0)) AS effective_weight,
+        w.alloc_volume,w.alloc_rows,w.alloc_stubs
+      FROM weighted AS w INNER JOIN bases AS b ON w.alloc_order=b.base_order
+      UNION ALL
+      SELECT o.order_id AS alloc_order,'other' AS alloc_type,'UNALLOCATED' AS alloc_tie,
+        toInt128(round(toDecimal128(o.o_cost,6)*100)) AS target_cents,toInt128(1) AS effective_weight,
+        toFloat64(0) AS alloc_volume,toUInt64(0) AS alloc_rows,toUInt64(0) AS alloc_stubs
+      FROM ${ordSub} AS o LEFT JOIN bases AS b ON o.order_id=b.base_order
+      WHERE ifNull(b.base_weight,0)<=0
+    ), denominators AS (
+      SELECT p.*,sum(p.effective_weight) OVER (PARTITION BY p.alloc_order) AS denominator FROM prepared AS p
+    ), quotients AS (
+      SELECT d.*,intDiv(d.target_cents*d.effective_weight,d.denominator) AS quotient,
+        modulo(d.target_cents*d.effective_weight,d.denominator) AS raw_remainder FROM denominators AS d
+    ), floors AS (
+      SELECT z.*,z.quotient-if(z.raw_remainder<0,1,0) AS floor_cents,
+        z.raw_remainder+if(z.raw_remainder<0,z.denominator,0) AS positive_remainder FROM quotients AS z
+    ), ranked AS (
+      SELECT f.*,sum(f.floor_cents) OVER (PARTITION BY f.alloc_order) AS floor_total,
+        row_number() OVER (PARTITION BY f.alloc_order ORDER BY f.positive_remainder DESC,f.alloc_tie ASC) AS remainder_rank
+      FROM floors AS f
+    )
+    SELECT r.alloc_type AS t,
+      toFloat64(sum(r.floor_cents+if(r.remainder_rank<=r.target_cents-r.floor_total,1,0)))/100 AS c,
+      sum(r.alloc_volume) AS v,sum(r.alloc_rows) AS n,sum(r.alloc_stubs) AS stubN
+    FROM ranked AS r GROUP BY r.alloc_type)`;
+}
+CHX.allocatedOpsSql=allocatedOpsSql;
+
 /* ─────────────── 8. АГРЕГАТЫ ВЕРСИИ (считает ClickHouse) ─────────────── */
 async function loadVersionAgg(db, gran){
+  await getMarkingDemandCols(db);
   const out = {db, gran, totals:{}, dims:{}, notes:[]};
   const S_MD = src(db,'marking_demand', null, [
     'demand_period','demand_product','demand_client','demand_location',
@@ -717,6 +793,7 @@ async function loadVersionAgg(db, gran){
       ${snapshot('results_sale')}    AS o_sal,
       ${snapshot('unsatisfied_demand')} AS o_unm,
       ${snapshot('revenue')}         AS o_rev,
+      ${snapshot('cost_of_demand')} AS o_cost_signed,
       abs(${snapshot('cost_of_demand')}) AS o_cost,
       ${snapshot('total_margin')}    AS o_mar,
       ${snapshot('margin_per_unit')} AS o_mpt, ${financeVariantsSql(c=>c!=='cost_per_unit_order')} AS o_finVariants
@@ -815,7 +892,8 @@ async function loadVersionAgg(db, gran){
     }
   })().catch(err=>({ok:false, err}));
 
-  const opsTask = chQuery(`SELECT ${q('operation_type')} AS t,
+  const allocationSql=allocatedOpsSql(db,CHX.state.mdColsByDb?.[db],ordSub);
+  const opsTask = chQuery(allocationSql || `SELECT ${q('operation_type')} AS t,
       sum(if(abs(toFloat64(${q('cost_rate_of_operation')})) <= 1, 0,
         abs(toFloat64(${q('cost_rate_of_operation')})) * toFloat64(${q('order_operation_volume')}))) AS c,
       sum(toFloat64(${q('order_operation_volume')})) AS v, count() AS n,
@@ -1057,7 +1135,7 @@ async function loadVersionAgg(db, gran){
      Наличие всех четырёх известных типов НЕ обязательно: торговая цепочка
      без production или сценарий без stock являются допустимыми. Пустой
      bom_num проверяем как рецепт только при наличии производства. */
-  const KNOWN_OP = Object.keys(T2);
+  const KNOWN_OP = Object.keys(T2).concat(['other']);
   const seenOp = new Set(ops.map(r=>String(r.t==null?'':r.t).toLowerCase()).filter(Boolean));
   if(ops.length && !seenOp.size){
     out.notes.push('operation_type пуст во всех строках — операции не попали в графики');
@@ -1073,7 +1151,7 @@ async function loadVersionAgg(db, gran){
   const stubRows = ops.reduce((s,r)=>s+num(r.stubN),0);
   if(opRows>0 && stubRows*2>=opRows)
     out.notes.push('тарифы-заглушки: '+nf(stubRows)+' из '+nf(opRows)+' операций, '+
-      Math.round(stubRows*100/opRows)+'% — затраты по ним в графиках равны нулю');
+      Math.round(stubRows*100/opRows)+'% — тарифная оценка по ним нулевая; распределение использует cost_of_allocated, если доступен');
   if(ops.some(r=>String(r.t||'').trim().toLowerCase()==='production') && bomRes.ok && num(bomRes.n)>0 && !(num(bomRes.filled)>0))
     out.notes.push('bom_num пуст во всех строках — колонка «Рецепт или маршрут» будет пустой');
 
@@ -1603,7 +1681,7 @@ async function loadMainDetail(db, gran, limitOrders){
     pr:num(r.dtype)>0?num(r.dtype):num(r.prio),
     dem:num(r.dem), sal:num(r.sal), unm:num(r.unm),
     price:num(r.price), cpt:Math.abs(num(r.cpt)), mpt:num(r.mpt),
-    rev:num(r.rev), cost:Math.abs(num(r.cost)), mar:num(r.mar),
+    rev:num(r.rev), cost:Math.abs(num(r.cost)), sourceCostSigned:r.cost, mar:num(r.mar),
     financeVariants:num(r.financeVariants),
     mph:num(r.mph)
   })).filter(o => Math.abs(o.dem)>ZERO_TOL || Math.abs(o.sal)>ZERO_TOL || Math.abs(o.unm)>ZERO_TOL);
@@ -1614,8 +1692,9 @@ async function loadMainDetail(db, gran, limitOrders){
   const opColNames = ['order_id','demand_period','operation_type','location','product',
     'resource','loc_from','loc_to','transport_type','order_operation_volume',
     'cost_rate_of_operation','supplier','bom_num','order_operation_id',
-    'resource_consumption_operation'];
+    'resource_consumption_operation','cost_of_allocated','compound_cost','period','sys_id','mapper_run_id'];
   const opProj = mdCols.size ? opColNames.filter(has) : null;
+  const opActivitySql = has('cost_of_allocated') ? `abs(toFloat64(${q('cost_of_allocated')})) > ${ZERO_TOL_SQL} OR ` : '';
   const opNonZeroSql = has('resource_consumption_operation')
     ? `(abs(toFloat64(${q('order_operation_volume')})) > ${ZERO_TOL_SQL} OR abs(toFloat64(${q('resource_consumption_operation')})) > ${ZERO_TOL_SQL})`
     : `abs(toFloat64(${q('order_operation_volume')})) > ${ZERO_TOL_SQL}`;
@@ -1632,25 +1711,26 @@ async function loadMainDetail(db, gran, limitOrders){
       ${colOr('transport_type',"''")} AS tm, ${colOr('order_operation_volume','0')} AS v,
       abs(${colOr('cost_rate_of_operation','0')}) AS r, ${colOr('supplier',"''")} AS vd,
       ${colOr('bom_num',"''")} AS rt, ${colOr('order_operation_id',"''")} AS oid,
-      ${colOr('resource_consumption_operation','0')} AS rc
+      ${colOr('resource_consumption_operation','0')} AS rc,
+      ${colOr('cost_of_allocated','NULL')} AS allocated, ${colOr('compound_cost','NULL')} AS compound,
+      ${colOr('period','NULL')} AS sourcePeriod, ${colOr('sys_id','NULL')} AS sid
     FROM ${src(db,'marking_demand', `${q('order_id')} IN (${chunk.join(',')})`, opProj)}
-    WHERE ${opNonZeroSql}`)));
+    WHERE (${opActivitySql}${opNonZeroSql})`)));
 
   const ops = [];
   for(const rows of chunkRows){
     for(let k=0; k<rows.length; k++){
       const r = rows[k];
-      const t = T2[String(r.type||'').toLowerCase()];
-      if(!t) continue;
+      const t = T2[String(r.type||'').toLowerCase()]||'other';
       const v = num(r.v), rc = num(r.rc);
-      if(Math.abs(v) <= ZERO_TOL && Math.abs(rc) <= ZERO_TOL) continue;
+      if(Math.abs(v) <= ZERO_TOL && Math.abs(rc) <= ZERO_TOL && !num(r.allocated)) continue;
       const oid = sany(r.oid);
       ops.push({o:num(r.o), p:pnum(r.p), d:'', t,
         pl:sany(r.pl), pr:sany(r.pr), rs:(t==='mv'?'':sany(r.rs)),
         fr:sany(r.fr), to:sany(r.to), tm:sany(r.tm),
         v, r:Math.abs(num(r.r)), vd:sany(r.vd), rt:sany(r.rt),
         oid, dp:oid?oid.split('.').length:1,
-        rc:rc||undefined});
+        rc:rc||undefined,allocated:r.allocated,compound:r.compound,sourcePeriod:r.sourcePeriod,sid:r.sid});
     }
   }
   return {orders, ops};
@@ -1671,7 +1751,7 @@ CHX.auditOrderCosts = async function(orderId, db){
   const wanted = ['order_id','order_operation_id','resource','update_date_time',
     'demand_period','operation_type','product','location','loc_from','loc_to',
     'transport_type','bom_num','order_operation_volume','cost_rate_of_operation',
-    'resource_consumption_operation','revenue','cost_of_demand','total_margin','results_sale','cost_per_unit_order'];
+    'cost_of_allocated','compound_cost','period','sys_id','mapper_run_id','resource_consumption_operation','revenue','cost_of_demand','total_margin','results_sale','cost_per_unit_order'];
   const project = wanted.filter(c=>!cols || cols.has(c));
   const rows = await chQuery(`SELECT ${project.map(q).join(', ')}
     FROM ${src(db,'marking_demand', `${q('order_id')} = ${Number(orderId)}`, project)}`);
@@ -1689,8 +1769,9 @@ CHX.loadOpsForOrder = async function(orderId){
   const opColNames = ['order_id','demand_period','operation_type','location','product',
     'resource','loc_from','loc_to','transport_type','order_operation_volume',
     'cost_rate_of_operation','supplier','bom_num','order_operation_id',
-    'resource_consumption_operation'];
+    'resource_consumption_operation','cost_of_allocated','compound_cost','period','sys_id','mapper_run_id'];
   const opProj = mdCols.size ? opColNames.filter(has) : null;
+  const opActivitySql = has('cost_of_allocated') ? `abs(toFloat64(${q('cost_of_allocated')})) > ${ZERO_TOL_SQL} OR ` : '';
   const opNonZeroSql = has('resource_consumption_operation')
     ? `(abs(toFloat64(${q('order_operation_volume')})) > ${ZERO_TOL_SQL} OR abs(toFloat64(${q('resource_consumption_operation')})) > ${ZERO_TOL_SQL})`
     : `abs(toFloat64(${q('order_operation_volume')})) > ${ZERO_TOL_SQL}`;
@@ -1700,19 +1781,21 @@ CHX.loadOpsForOrder = async function(orderId){
       ${colOr('transport_type',"''")} AS tm, ${colOr('order_operation_volume','0')} AS v,
       abs(${colOr('cost_rate_of_operation','0')}) AS r, ${colOr('supplier',"''")} AS vd,
       ${colOr('bom_num',"''")} AS rt, ${colOr('order_operation_id',"''")} AS oid,
-      ${colOr('resource_consumption_operation','0')} AS rc
+      ${colOr('resource_consumption_operation','0')} AS rc,
+      ${colOr('cost_of_allocated','NULL')} AS allocated, ${colOr('compound_cost','NULL')} AS compound,
+      ${colOr('period','NULL')} AS sourcePeriod, ${colOr('sys_id','NULL')} AS sid
     FROM ${src(db,'marking_demand', `${q('order_id')} = ${Number(orderId)}`, opProj)}
-    WHERE ${opNonZeroSql}`);
+    WHERE (${opActivitySql}${opNonZeroSql})`);
   const out = [];
   rows.forEach(r=>{
-    const t = T2[String(r.type||'').toLowerCase()]; if(!t) return;
+    const t = T2[String(r.type||'').toLowerCase()]||'other';
     const v = num(r.v), rc = num(r.rc);
-    if(Math.abs(v) <= ZERO_TOL && Math.abs(rc) <= ZERO_TOL) return;
+    if(Math.abs(v) <= ZERO_TOL && Math.abs(rc) <= ZERO_TOL && !num(r.allocated)) return;
     const oid = sany(r.oid);
     out.push({o:num(r.o), p:pnum(r.p), d:'', t, pl:sany(r.pl), pr:sany(r.pr),
       rs:(t==='mv'?'':sany(r.rs)), fr:sany(r.fr), to:sany(r.to), tm:sany(r.tm),
       v, r:Math.abs(num(r.r)), vd:sany(r.vd), rt:sany(r.rt),
-      oid, dp:oid?oid.split('.').length:1, rc:rc||undefined});
+      oid, dp:oid?oid.split('.').length:1, rc:rc||undefined,allocated:r.allocated,compound:r.compound,sourcePeriod:r.sourcePeriod,sid:r.sid});
   });
   return out;
 };

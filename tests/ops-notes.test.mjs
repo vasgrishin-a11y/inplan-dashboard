@@ -149,7 +149,7 @@ test('закупочно-логистическая цепочка допуст�
   assert.ok(!agg.notes.some(n=>/нет операций типа|пустые вкладки/.test(n)), 'необязательные типы не являются дефектом');
   assert.ok(agg.notes.some((n) => /тарифы-заглушки/.test(n)),
     'доля строк-заглушек сказана вслух: ' + agg.notes.join(' | '));
-  assert.ok(agg.notes.some((n) => /затраты по ним в графиках равны нулю/.test(n)),
+  assert.ok(agg.notes.some((n) => /тарифная оценка по ним нулевая/.test(n)),
     'объяснён эффект для графиков');
   assert.ok(!agg.notes.some(n=>/bom_num пуст/.test(n)), 'для цепочки без производства рецепт не обязателен');
   const sql=ctx.lastSql.find(s=>/`operation_type` AS t/.test(s));
@@ -239,7 +239,7 @@ test('заметки дефектов складываются в значок �
     String(count > 9 ? '9+' : count), 'счётчик предупреждений');
   const pop = ctx.document.getElementById('warnPop');
   assert.match(pop.innerHTML, /тарифы-заглушки/, 'заголовок реального предупреждения');
-  assert.match(pop.innerHTML, /затраты по ним в графиках равны нулю/, 'эффект предупреждения');
+  assert.match(pop.innerHTML, /тарифная оценка по ним нулевая/, 'эффект предупреждения');
   assert.doesNotMatch(pop.innerHTML, /нет операций типа: production/, 'отсутствие производства не ошибка');
   assert.match(pop.innerHTML, /data_public_1/, 'версия-источник подписана');
 });

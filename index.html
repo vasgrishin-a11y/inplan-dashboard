@@ -15,6 +15,7 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('inp
 <!-- Общие утилиты (esc, sany, xstr, num, pnum, plural, nf, тема) — общие с chain.html -->
 <script src="assets/inplan-common.js"></script>
 <script src="assets/inplan-chain.js"></script>
+<script src="assets/inplan-costs.js"></script>
 <script src="assets/inplan-graph.js"></script>
 <link rel="stylesheet" href="assets/inplan-graph.css">
 <!-- ClickHouse-коннектор: подключение, реестр таблиц, версии планов -->
@@ -2104,9 +2105,12 @@ function build(src){
     x.dt=P.dt===''?'':P.dt; x.pr=P.pr; x.dtl=P.dtl; x.pk=P.pk; x.prioSrc=P.src;
     x.mph=num(x.mph);
     return x});
-  const ops=src.ops.map(r=>{const x={...r,type:TMAP[r.t]||r.t,cost:(Math.abs(r.r)<=1?0:Math.abs(r.r)*r.v),
+  let ops=src.ops.map(r=>{const x={...r,type:TMAP[r.t]||r.t,cost:(Math.abs(r.r)<=1?0:Math.abs(r.r)*r.v),
     stub:Math.abs(r.r)<=1,tclass:TCLASS[r.tm]||r.tm||'—'};
     ['pl','pr','rs','fr','to','tm','vd','rt','oid'].forEach(k=>x[k]=sany(x[k]));return x});
+  const allocation=InplanCosts.reconcile(ops,o);
+  ops=allocation.ops;
+  o.forEach(order=>{order.costAllocation=allocation.summaries.get(order.id)});
   const om=new Map(o.map(x=>[x.id,x]));
   ops.forEach(r=>{
     const x=om.get(r.o);
@@ -4774,7 +4778,7 @@ function tabPC(){
     <div class="card"><h3>${cost>0?'Топ материалов по затратам':'Топ материалов по объёму'}</h3><div class="sub">Клик — фильтр по поставщику материала</div><canvas id="c2"></canvas></div>
     <div class="card"><h3>Разброс ненулевых тарифов закупки</h3><div class="sub">От минимума к максимуму за горизонт</div><canvas id="c3"></canvas></div>
     <div class="card"><h3>Динамика расчётной ставки закупки</h3><div class="sub">Средняя ₽/т по периодам</div><canvas id="c4"></canvas></div>
-    <div class="card"><h3>${cost>0?'Затраты по источникам и материалам':'Объём закупок по источникам и материалам'}</h3><div class="sub">${cost>0?'Тепловая карта, млн ₽':'Тепловая карта, т; затраты равны нулю по правилу тарифов'}</div><canvas id="c5"></canvas></div>
+    <div class="card"><h3>${cost>0?'Затраты по источникам и материалам':'Объём закупок по источникам и материалам'}</h3><div class="sub">${cost>0?'Тепловая карта, млн ₽':'Тепловая карта, т; распределённые затраты равны нулю'}</div><canvas id="c5"></canvas></div>
     <div class="card"><h3>Доля источников закупки в объёме</h3><div class="sub">Тонны</div><canvas id="c6"></canvas></div>
     <div class="card w"><h3>Закупочный реестр</h3><div class="sub">Сортировка и мультифильтры по поставщику, материалу и периоду</div><div id="c7"></div></div>
   </div>`;
@@ -6455,7 +6459,7 @@ function drawModeWaterfall(g,ops,ord){
   const {c,x,w,h}=g,items=waterfallColumns(ops,ord),p={l:20,r:20,t:44,b:48},cw=(w-p.l-p.r)/Math.max(items.length,1);
   let level=0;const bars=items.map(it=>{const start=it.total?0:level,end=it.total?it.v:level+it.v;level=end;return {...it,start,end}});
   const low=Math.min(0,minOf(bars,b=>Math.min(b.start,b.end))),high=Math.max(1,maxOf(bars,b=>Math.max(b.start,b.end))),bottom=h-p.b,yy=v=>bottom-(v-low)/(high-low)*(bottom-p.t);
-  x.fillStyle=CH.lab;x.font='600 12px '+FNT;x.textAlign='left';x.fillText('Финансовый водопад · фактические затраты',p.l,20);
+  x.fillStyle=CH.lab;x.font='600 12px '+FNT;x.textAlign='left';x.fillText('Финансовый водопад · распределённые затраты',p.l,20);
   const financial=InplanChain.costs(ops,ord);
   bars.forEach((b,i)=>{const bw=Math.min(cw*.62,110),bx=p.l+i*cw+(cw-bw)/2,by=Math.min(yy(b.start),yy(b.end)),bh=Math.abs(yy(b.start)-yy(b.end));
     if(i>0){const prev=bars[i-1],connectorY=yy(prev.end);x.strokeStyle=CH.sub;x.lineWidth=1;x.setLineDash([3,3]);x.beginPath();x.moveTo(p.l+(i-1)*cw+cw/2+Math.min(cw*.62,110)/2,connectorY);x.lineTo(bx,connectorY);x.stroke();x.setLineDash([])}
@@ -6950,7 +6954,7 @@ function stageTotalsHTML(ops,ord){
   }
   const c=InplanChain.costs(ops,ord),warn=Math.abs(c.residual)>1.005||Math.abs(c.financeGap)>1.005;
   const labels=['Заказ и склад','Производство ГП','Полуфабрикаты','Закупки сырья'];
-  return `<section class="order-cost-strip" aria-label="Себестоимость заказа"><div class="cost-strip-total"><span>Себестоимость заказа</span><strong>${mln(ord.cost)} ₽</strong>${warn?`<span class="cost-warning" tabindex="0" title="Сумма операций: ${nf(c.detail,2)} ₽; себестоимость заказа: ${nf(c.total,2)} ₽. Разница: ${nf(c.residual,2)} ₽; расхождение финансов: ${nf(c.financeGap,2)} ₽">⚠</span>`:''}</div><div class="cost-strip-stages">${totals.map((v,i)=>`<div><span>${esc(labels[i])}</span><b>${mln(v)} ₽</b><small>${ord.cost?pc(v/ord.cost):'—'}</small></div>`).join('')}</div></section>`;
+  return `<section class="order-cost-strip" aria-label="Себестоимость заказа"><div class="cost-strip-total"><span>Себестоимость заказа</span><strong>${mln(ord.cost)} ₽</strong>${ord.costAllocation?'<small>Распределённая стоимость операций</small>':''}${warn?`<span class="cost-warning" tabindex="0" title="Сумма операций: ${nf(c.detail,2)} ₽; себестоимость заказа: ${nf(c.total,2)} ₽. Разница: ${nf(c.residual,2)} ₽; расхождение финансов: ${nf(c.financeGap,2)} ₽">⚠</span>`:''}</div><div class="cost-strip-stages">${totals.map((v,i)=>`<div><span>${esc(labels[i])}</span><b>${mln(v)} ₽</b><small>${ord.cost?pc(v/ord.cost):'—'}</small></div>`).join('')}</div></section>`;
 }
 function logisticsStageTotalsHTML(legs){
   const categories=[['inbound','От поставщиков'],['interplant','Межзаводские перевозки'],['distrib','Доставка получателю'],['other','Прочие перемещения']];
@@ -7007,7 +7011,8 @@ function businessChainModel(ops,ord){
 function orderCostAuditHTML(ord){
   const live=DS&&DS.src==='clickhouse'&&DS.schema&&window.CHX&&CHX.auditOrderCosts&&!ord.independentOnly;
   return `<details class="card w" id="orderCostAudit" style="margin-top:12px"><summary>Проверка расчёта себестоимости</summary>
-    <p>Итог заказа — <code>cost_of_demand</code>; детализация — сумма затрат ресурсных строк. Итоги не подгоняются друг к другу.</p>
+    <p>Итог заказа — <code>cost_of_demand</code>. Распределённая стоимость операций согласована с ним пропорционально базе <code>cost_of_allocated</code>; копейки распределены по наибольшим остаткам. Внутри ресурсной группы стоимость поделена поровну для отображения, а не измерена по ресурсам.</p>
+    ${ord.costAllocation?`<p>База распределения: <b>${nf(ord.costAllocation.basis,2)} ₽</b> · согласование с итогом: <b>${nf(ord.costAllocation.adjustment,2)} ₽</b> · групп: ${nf(ord.costAllocation.groups)}. ${esc(ord.costAllocation.reason||'')}${ord.costAllocation.fallbackGroups?` Групп с отсутствующими или противоречивыми аллокациями: ${nf(ord.costAllocation.fallbackGroups)}; использована резервная база без схлопывания конфликтов.`:''}</p>`:''}
     ${num(ord.financeVariants)>1?`<p class="neg">В актуальных строках заказа обнаружено разных финансовых наборов: ${nf(ord.financeVariants)}. Итог выбран из одной последней строки; источник требует проверки.</p>`:''}
     ${live?`<button type="button" class="btn" id="checkOrderCosts">Перепроверить по marking_demand</button>`:'<p class="sub">Повторное чтение сырых ставок доступно для версии, загруженной из ClickHouse.</p>'}
     <div id="orderCostAuditResult" role="status" aria-live="polite"></div></details>`;
@@ -7016,7 +7021,7 @@ function orderCostAuditResultHTML(a,loadedOrder,loadedOps){
   if(!a.rows)return '<p class="neg">Актуальных строк заказа не найдено. Нулевые затраты не подтверждены.</p>';
   const money=v=>v===null?'нет данных':nf(v,2)+' ₽';
   const loaded=InplanChain.costs(loadedOps,loadedOrder);
-  const changed=a.total===null||Math.abs(a.total-loaded.total)>1.005||Math.abs(a.detail-loaded.detail)>1.005;
+  const changed=a.total===null||Math.abs(a.total-loaded.total)>1.005||Math.abs(a.detail-(loadedOrder.costAllocation?.sourceTariffTotal??loaded.detail))>1.005;
   return `<p><b>${esc(a.db)} · заказ №${nf(a.orderId)}</b> · актуальных строк: ${nf(a.rows)}; строк операций: ${nf(a.operationRows)}. Финансовых наборов: <b>${nf(a.financeVariants)}</b>.</p>
     <p>Себестоимость из последней строки: <b>${money(a.total)}</b>. Сверка «выручка − себестоимость − маржа»: ${money(a.financeGap)}.</p>
     ${a.financeVariants>1?'<p class="neg">Финансовые поля в исходных строках различаются. Последняя строка обеспечивает воспроизводимость, но не доказывает корректность публикации.</p>':''}
@@ -7348,7 +7353,7 @@ function tabTREE(){
     {t:'Анализ сквозного потока и структуры себестоимости',i:[
       `«Эшелоны цепочки» показывает бизнес-роли, объёмы операций по материалам и реальные маршруты. «Дорожки объектов» — продукты по площадкам и связи между объектами. «Дерево BOM» — структуру ID, не хронологию.`,
       `В денежном режиме затраты на объектах и перевозках разделены. Полная себестоимость заказа: ${mln(curOrd.cost)} ₽; сверка с операциями — под графиком.`,
-      `«Потоки и водопад» показывает объёмы по типам операций (оборот, не материальный баланс) и путь от выручки ${mln(curOrd.rev)} ₽ через фактические затраты до маржи ${mln(curOrd.mar)} ₽.`
+      `«Потоки и водопад» показывает объёмы по типам операций (оборот, не материальный баланс) и путь от выручки ${mln(curOrd.rev)} ₽ через распределённые затраты до маржи ${mln(curOrd.mar)} ₽.`
     ]}
   ]);
 }
@@ -7433,7 +7438,7 @@ function parseRows(rows,fileName){
         loc:str(pick(rw,COL.loc)),prod:str(pick(rw,COL.prod)),cl:str(pick(rw,COL.cl))||'—',
         dem:num(pick(rw,COL.dem)),sal,unm:num(pick(rw,COL.unm)),price,
         cpt:Math.abs(num(pick(rw,COL.cpt))),mpt:num(pick(rw,COL.mpt)),
-        rev,cost,mar,
+        rev,cost,mar,sourceCostSigned:pick(rw,COL.cost),
         /* приоритет — demandtype; нормализует build(), здесь только сырые значения */
         dt:pick(rw,COL.prio),prioAlt:pick(rw,COL.prioAlt),mph:num(pick(rw,COL.mph))});
     }
@@ -7441,18 +7446,16 @@ function parseRows(rows,fileName){
     if(!t){skippedOps++;return} // неизвестный тип — строка не теряется молча, а попадёт в отчёт загрузки
     const oid=str(pick(rw,COL.oid)),rs=str(pick(rw,COL.rs));
     const v=num(pick(rw,COL.v)),rc=num(pick(rw,COL.rc));
-    /* Операции с нулевым объёмом и нулевым расходом ресурса бизнес-смысла не
-       несут — отбрасываем их сразу, чтобы не раздувать DS.ops на сотнях тысяч
-       строк XLSX и не тормозить отрисовку цепочки/таблицы. Реальные положительные
-       и отрицательные значения сохраняются (допуск ORD_TOL). */
-    if(Math.abs(v)<=ORD_TOL && Math.abs(rc)<=ORD_TOL)return;
-    const key=id+'|'+oid+'|'+rs;if(seenOp.has(key))return;seenOp.add(key);
+    const allocated=pick(rw,['cost_of_allocated']);
+    /* Нулевые физические строки сохраняем, если есть финансовая аллокация. */
+    if(Math.abs(v)<=ORD_TOL && Math.abs(rc)<=ORD_TOL && !num(allocated))return;
+    const key=JSON.stringify([id,oid,rs,pick(rw,COL.oprod),pick(rw,['period'])??pick(rw,COL.p),pick(rw,COL.pl),pick(rw,['loc_from']),pick(rw,['loc_to']),pick(rw,['transport_type']),pick(rw,['bom_num']),allocated,pick(rw,['compound_cost'])]);if(seenOp.has(key))return;seenOp.add(key);
     ops.push({o:id,p:pnum(pick(rw,COL.p)),d:fmtDate(pick(rw,COL.dt)),t,
       pl:str(pick(rw,COL.pl)),pr:str(pick(rw,COL.oprod)),rs:(t==='mv'?'':rs),
       fr:str(pick(rw,COL.fr)),to:str(pick(rw,COL.to)),tm:str(pick(rw,COL.tm)),
       v,r:Math.abs(num(pick(rw,COL.r))),
       vd:str(pick(rw,COL.vd)),rt:str(pick(rw,COL.rt)),
-      oid,dp:oid?oid.split('.').length:1,rc:rc||undefined});
+      oid,dp:oid?oid.split('.').length:1,rc:rc||undefined,allocated,sourcePeriod:pick(rw,['period']),compound:pick(rw,['compound_cost']),sid:pick(rw,['sys_id'])});
   });
   /* Заказы без объёма спроса, продаж и непокрытого спроса одновременно —
      пустые строки-дубликаты, не влияющие ни на один KPI. Выкидываем вместе с
@@ -8388,6 +8391,12 @@ function seedDemoVersions(){
 const SAVED=restoreDS();
 if(!SAVED){clearSavedDataset()}
 DS=SAVED&&!SAVED.ds._demo?SAVED.ds:demoDataset();
+// Migrate old local snapshots without losing filters, schema or version metadata.
+if(DS.orders.some(o=>o.costAllocation?.version!==InplanCosts.VERSION)){
+  const allocation=InplanCosts.reconcile(DS.ops,DS.orders);
+  DS.ops=allocation.ops;
+  DS.orders.forEach(o=>{o.costAllocation=allocation.summaries.get(o.id)});
+}
 if(!SAVED||SAVED.ds._demo){seedDemoVersions()}
 render(); /* render() сам вызовет lmSegBuild() для релевантного блока */
 setInterval(expireActiveDatasetIfNeeded,60000);

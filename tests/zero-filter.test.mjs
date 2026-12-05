@@ -260,12 +260,12 @@ test('ClickHouse: SQL содержит ноль-фильтры 1e-9, нулев�
   const TOL = /0\.000000001/;
   assert.ok(sqlLog.some((s) => /HAVING abs\(toFloat64\(dem\)\)/.test(s) && TOL.test(s)),
     'заказы marking_demand: HAVING abs(dem/sal/unm) > 1e-9');
-  assert.ok(sqlLog.some((s) => /WHERE \(abs\(toFloat64\(`order_operation_volume`\)\)/.test(s) && TOL.test(s)),
+  assert.ok(sqlLog.some((s) => /WHERE \((?:abs\(toFloat64\(`cost_of_allocated`\)\) > 0\.000000001 OR )?\(?abs\(toFloat64\(`order_operation_volume`\)\)/.test(s) && TOL.test(s)),
     'операции marking_demand: WHERE abs(volume/rc) > 1e-9');
   assert.ok(sqlLog.some((s) => /WHERE \(abs\(toFloat64\(`fullfilleddemandqty`\)\)/.test(s) && TOL.test(s)),
     'demand_coverage: WHERE abs(ff/uf) > 1e-9');
   /* ноль-фильтр — ПОСЛЕ дедупликации src() (внешний WHERE/HAVING), а не внутри */
-  const opsSql = sqlLog.find((s) => /WHERE \(abs\(toFloat64\(`order_operation_volume`\)\)/.test(s));
-  assert.ok(opsSql.indexOf('LIMIT 1 BY') < opsSql.indexOf('WHERE (abs'),
+  const opsSql = sqlLog.find((s) => /WHERE \((?:abs\(toFloat64\(`cost_of_allocated`\)\) > 0\.000000001 OR )?\(?abs\(toFloat64\(`order_operation_volume`\)\)/.test(s));
+  assert.ok(opsSql.indexOf('LIMIT 1 BY') < opsSql.lastIndexOf('WHERE '),
     'фильтр операций стоит после LIMIT 1 BY дедупликации');
 });
