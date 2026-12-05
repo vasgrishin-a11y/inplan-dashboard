@@ -4,7 +4,7 @@
 (function (root) {
   'use strict';
   const TYPES = ['procurement', 'production', 'movement', 'stock'];
-  const LABELS = { procurement: 'Закупка', production: 'Производство', movement: 'Перемещение', stock: 'Запас (stock)' };
+  const LABELS = { procurement: 'Закупка', production: 'Производство', movement: 'Перемещение', stock: 'Запас (stock)', other: 'Прочие / нераспределённые' };
   const n = v => Number.isFinite(Number(v)) ? Number(v) : 0;
   const sum = (rows, f) => rows.reduce((s, r) => s + n(f(r)), 0);
   const key = (prefix, parts) => prefix + JSON.stringify(parts);
@@ -31,6 +31,7 @@
   const hasActivity = op => [op.v, op.cost, op.rc].some(v => n(v) !== 0);
   const activeSteps = ops => steps(ops).filter(hasActivity);
   function businessTitle(step) {
+    if(step.unallocated)return 'Нераспределённая стоимость';
     const action = LABELS[step.type] || step.type || 'Операции';
     const place = step.type === 'movement'
       ? [step.fr || 'Отправитель не указан', step.to || 'Получатель не указан'].join(' → ')
@@ -173,8 +174,10 @@
   }
 
   function costs(ops, order = {}) {
-    const byType = TYPES.map(type => ({ type, label: LABELS[type], cost: sum(ops.filter(o => o.type === type), o => o.cost) }));
-    const detail = sum(ops, o => o.cost);
+    const financialSum=rows=>rows.every(o=>o.costAllocationVersion)
+      ?rows.reduce((s,o)=>s+Math.round(n(o.cost)*100),0)/100:sum(rows,o=>o.cost);
+    const byType = TYPES.map(type => ({ type, label: LABELS[type], cost: financialSum(ops.filter(o => o.type === type)) }));
+    const detail = financialSum(ops);
     const unknown = detail - sum(byType, o => o.cost);
     if (Math.abs(unknown) > 0.005) byType.push({ type: 'other', label: 'Другие операции', cost: unknown });
     return { byType, detail, total: n(order.cost), residual: n(order.cost) - detail,
@@ -209,7 +212,7 @@
     const repeated = multi.filter(s=>s.oid && s.rows.every(r=>r.r===s.rows[0].r && r.v===s.rows[0].v));
     const resourceRepeatEffect = sum(repeated,s=>s.cost-s.rows[0].cost);
     const resourceOnce = detail-resourceRepeatEffect;
-    const candidates = [{id:'current',label:'Текущий расчёт: Σ |тариф| × объём',cost:detail},
+    const candidates = [{id:'current',label:'Исходная тарифная оценка: Σ |тариф| × объём',cost:detail},
       {id:'signed',label:'Гипотеза: |Σ тариф × объём| (знаки сохранены)',cost:signedNet},
       {id:'resource-once',label:'Гипотеза: одинаковая ставка шага учтена один раз',cost:resourceOnce}]
       .map(c=>({...c,gap:total===null?null:c.cost-total,matches:total!==null&&Math.abs(c.cost-total)<=1.005}));

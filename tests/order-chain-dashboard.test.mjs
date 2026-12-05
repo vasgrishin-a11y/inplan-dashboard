@@ -254,7 +254,7 @@ test('логистика: мультиресурсное плечо не удв�
   const a=await app(t);
   const ops=[{o:4073,p:0,t:'mv',oid:'X',fr:'A',to:'B',tm:'Truck',pr:'LI_DF',v:0.2,r:0,rs:'free'},
     {o:4073,p:0,t:'mv',oid:'X',fr:'A',to:'B',tm:'Truck',pr:'LI_DF',v:0.2,r:100,rs:'paid'}];
-  a.ev(`DS=build({orders:DS.orders,ops:${JSON.stringify(ops)}});`);await a.go('lg');
+  a.ev(`DS=build({orders:[{...DS.orders[0],cost:20}],ops:${JSON.stringify(ops)}});`);await a.go('lg');
   const text=a.d.getElementById('logisticsBusiness').textContent;
   assert.match(text,/20,00 ₽/);assert.match(text,/Оборот: 0,20 т/);
   assert.match(a.d.getElementById('l6').textContent,/100,00/);
@@ -497,7 +497,7 @@ test('логистика: итоги этапов совпадают с филь
  assert.equal(strip.querySelector('[data-logistics-stage="inbound"]'),null);assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
-test('финансовая сверка: итог заказа и сумма ресурсов независимы (синтетический пример 532,7 / 602 млн)', async t=>{
+test('согласованное распределение: 602 млн тарифной базы превращаются в 532,7 млн детализации без изменения заказа', async t=>{
   const a=await app(t);
   // Это НЕ выгрузка 4899: числа из сообщения иллюстрируют две разные базы.
   // Один физический шаг на двух ресурсах: объём max=100, затраты sum=602 млн.
@@ -510,13 +510,15 @@ test('финансовая сверка: итог заказа и сумма р�
   await a.go('tree');
   const costs=a.json('InplanChain.costs(DS.ops,DS.orders[0])');
   assert.equal(costs.total,532700000);
-  assert.equal(costs.detail,602000000);
-  assert.equal(costs.residual,-69300000);
+  assert.equal(costs.detail,532700000);
+  assert.equal(costs.residual,0);
+  assert.equal(a.ev('DS.orders[0].costAllocation.basis'),602000000);
   assert.equal(costs.financeGap,0);
   assert.equal(a.ev('InplanChain.steps(DS.ops).find(s=>s.type==="production").v'),100);
   const warn=a.d.querySelector('.order-cost-strip .cost-warning');
-  assert.ok(warn,'расхождение не скрыто и не распределено по операциям');
-  assert.match(warn.title.replace(/[\s\u00a0\u202f]/g,''),/Разница:-69300000/);
+  assert.equal(warn,null,'распределённые операции совпадают с итогом');
+  assert.match(a.d.getElementById('orderCostAudit').textContent,/База распределения/);
+  assert.equal(a.ev('DS.orders[0].costAllocation.adjustment'),-69300000);
   assert.equal(a.ev('DS.orders[0].cost'),532700000,'граф не подменяет исходную себестоимость суммой операций');
   assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
@@ -555,4 +557,38 @@ test('асинхронная проверка не переносит резул
   assert.match(a.d.getElementById('orderCostAuditResult').textContent,/Проверка не выполнена: ClickHouse 400: отказ/);
   assert.equal(a.d.getElementById('checkOrderCosts').disabled,false);
   assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('единая денежная база: категории, водопад и фильтры используют уже распределённые копейки',async t=>{
+ const a=await app(t);
+ const ops=[
+  {o:1,p:0,t:'pd',oid:'A',pr:'FG',pl:'Plant',rs:'R1',sid:'1',v:10,r:100,allocated:'-2',compound:'-3',sourcePeriod:1},
+  {o:1,p:0,t:'pd',oid:'A',pr:'FG',pl:'Plant',rs:'R2',sid:'2',v:10,r:100,allocated:'-2',compound:'-3',sourcePeriod:1},
+  {o:1,p:0,t:'mv',oid:'B',pr:'FG',fr:'Plant',to:'Client',sid:'3',v:0,rc:0,r:1,allocated:'-1',compound:'-1',sourcePeriod:1}
+ ];
+ a.ev(`DS=build(${JSON.stringify({orders:[{id:1,p:0,prod:'FG',loc:'Client',cl:'Test',dem:10,sal:10,unm:0,cost:100.01,rev:200.01,mar:100,sourceCostSigned:'-100.01'}],ops})}); SELECTED_ORDER_ID=1;TREE_OP_TYPE_FILTER='all';TREE_VIEW_MODE='stages';`);
+ await a.go('tree');
+ assert.equal(a.ev('InplanChain.costs(DS.ops,DS.orders[0]).residual'),0);
+ assert.equal(a.ev('DS.ops.reduce((s,o)=>s+Number(o.costCents),0)'),10001);
+ assert.equal(a.ev('Math.round(waterfallColumns(DS.ops,DS.orders[0]).filter(c=>!c.total).reduce((s,c)=>s-c.v,0)*100)'),10001);
+ assert.match(a.d.getElementById('orderCostAudit').textContent,/База распределения/);
+ assert.match(a.d.querySelector('.order-cost-strip').textContent,/Распределённая стоимость/);
+ const before=a.json('DS.ops.map(o=>o.costCents)');
+ await a.click('fltOpMv');
+ assert.deepEqual(a.json('DS.ops.map(o=>o.costCents)'),before,'фильтр не распределяет полный итог заново');
+ assert.equal(a.ev('DS.ops.find(o=>o.t==="mv").v'),0);
+ assert.equal(a.d.querySelector('.cost-warning'),null);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+test('заказ без базы: нераспределённая стоимость видна и не создаёт физический поток',async t=>{
+ const a=await app(t);
+ a.ev(`DS=build({orders:[{id:1,p:0,prod:'FG',loc:'Client',cl:'Test',dem:1,sal:1,unm:0,cost:123.45,rev:200,mar:76.55}],ops:[]});SELECTED_ORDER_ID=1;TREE_VIEW_MODE='stages';TREE_OP_TYPE_FILTER='all';`);
+ await a.go('tree');
+ assert.equal(a.ev('InplanChain.costs(DS.ops,DS.orders[0]).detail'),123.45);
+ assert.equal(a.ev('DS.ops[0].v'),0);assert.equal(a.ev('DS.ops[0].unallocated'),true);
+ assert.match(a.d.getElementById('orderCostAudit').textContent,/Нет детализации операций/);
+ assert.equal(a.d.querySelector('.cost-warning'),null);
+ for(const tab of ['lg','pd','pc','st','tree'])await a.go(tab);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
