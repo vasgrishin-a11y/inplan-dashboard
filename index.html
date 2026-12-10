@@ -995,6 +995,38 @@ function periodCompare(a,b){
 }
 function grp(a,k,ag){const m=new Map();a.forEach(o=>{const key=k(o);if(!m.has(key))m.set(key,[]);m.get(key).push(o)});
   return [...m].map(([key,rows])=>({k:key,n:rows.length,rows,...ag(rows)}))}
+/* Индекс операций строится один раз на снимок DS. RCA и фильтры графиков раньше
+   повторно сканировали все операции для каждого заказа (O(заказы × операции)),
+   особенно дорого при большой детализации. WeakMap автоматически сбрасывается
+   при замене датасета и не удерживает старые снимки в памяти. */
+const ORDER_OP_INDEX=new WeakMap(),PRODUCT_OP_INDEX=new WeakMap();
+function orderOpsIndex(ds=DS){
+  if(!ds||typeof ds!=='object')return new Map();
+  let idx=ORDER_OP_INDEX.get(ds);if(idx)return idx;
+  idx=new Map();
+  for(const op of ds.ops||[]){let arr=idx.get(op.o);if(!arr)idx.set(op.o,arr=[]);arr.push(op)}
+  ORDER_OP_INDEX.set(ds,idx);return idx;
+}
+function productOpsIndex(ds=DS){
+  if(!ds||typeof ds!=='object')return new Map();
+  let idx=PRODUCT_OP_INDEX.get(ds);if(idx)return idx;
+  idx=new Map();
+  for(const op of ds.ops||[])for(const key of [op.sprod,op.pr])if(key!=null&&key!==''){
+    let arr=idx.get(key);if(!arr)idx.set(key,arr=[]);arr.push(op);
+  }
+  PRODUCT_OP_INDEX.set(ds,idx);return idx;
+}
+const opsForOrder=(id,ds=DS)=>orderOpsIndex(ds).get(id)||[];
+/* Групповая сетка для тепловых карт: один проход по заказам вместо filter+sum
+   для каждой ячейки (O(строк + ячеек), а не O(строк × ячеек)). */
+function groupedGrid(rows,rowKey,colKey,value){
+  const grid=new Map();
+  for(const row of rows){const rk=rowKey(row),ck=String(colKey(row));
+    let cols=grid.get(rk);if(!cols)grid.set(rk,cols=new Map());
+    cols.set(ck,(cols.get(ck)||0)+(value(row)||0));
+  }
+  return grid;
+}
 /* ═══════════════ 3.4. ПОРОГИ УЗКИХ МЕСТ (единые для всех блоков) ═══════════════
    Раньше пороги были «зашиты» числами в четырёх местах (build, parseCapacityRows,
    «Мощности», «Цепочка заказа»), и владелица/владелец дашборда видел разные
@@ -2255,17 +2287,13 @@ const CapacityRCA = {
    * Сквозной сбор продуктов BOM для заказа (включая полуфабрикаты из аналогичных заказов при полном дефиците)
    */
   getOrderBOMProducts(order){
-    const ordOps = (DS.ops||[]).filter(op => op.o === order.id);
+    const ordOps = opsForOrder(order.id);
     const prods = new Set([order.prod]);
     ordOps.forEach(op => { if(op.pr) prods.add(op.pr); });
 
-    // Если у заказа дефицит и мало операций, ищем типовую BOM-структуру для этого SKU в других заказах
+    // Типовая BOM-структура — через обратный индекс, не полный проход по DS.ops.
     if(prods.size <= 1 && DS.ops){
-      DS.ops.forEach(op => {
-        if(op.sprod === order.prod || op.pr === order.prod){
-          if(op.pr) prods.add(op.pr);
-        }
-      });
+      (productOpsIndex().get(order.prod)||[]).forEach(op=>{if(op.pr)prods.add(op.pr)});
     }
     return prods;
   },
@@ -2276,7 +2304,7 @@ const CapacityRCA = {
   analyzeOrderChain(order){
     if(!DS) return {hasData:false, prodBottleneck:null, logBottleneck:null, isStarving:false, rootCause:'—'};
 
-    const ordOps = (DS.ops||[]).filter(op => op.o === order.id);
+    const ordOps = opsForOrder(order.id);
     const prodOps = ordOps.filter(op => op.type === 'production');
     const logOps = ordOps.filter(op => op.type === 'movement' || op.type === 'stock');
     const bomProducts = this.getOrderBOMProducts(order);
@@ -2459,7 +2487,7 @@ function fOrders(excludeKey=null){
     if(excludeKey!=='pi' && F.pi.length && !F.pi.includes(o.pk)) return false;
     if((excludeKey!=='pl' && F.pl.length) || (excludeKey!=='vd' && F.vd.length) ||
        (excludeKey!=='tm' && F.tm.length) || (excludeKey!=='nd' && F.nd.length)){
-      const relOps = DS.ops.filter(r=>r.o===o.id);
+      const relOps = opsForOrder(o.id);
       if(excludeKey!=='pl' && F.pl.length &&
          !relOps.some(r=>F.pl.includes(r.pl)||F.pl.includes(r.fr)||F.pl.includes(r.to))) return false;
       if(excludeKey!=='vd' && F.vd.length && !relOps.some(r=>F.vd.includes(r.vd))) return false;
@@ -4070,6 +4098,9 @@ function tabDM(){
         b.classList.toggle('p',on);b.setAttribute('aria-pressed',String(on))});
     };
     wfDraw();
+    /* Сначала фиксируем видимый водопад, затем даём браузеру кадр на paint.
+       Остальные разрезы и тяжёлая RCA-таблица не должны задерживать первый экран. */
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
     $$('#d0mode .btn').forEach(b=>b.onclick=()=>{
       if(DM_WF_MODE===b.dataset.wfmode)return;
       DM_WF_MODE=b.dataset.wfmode==='orders'?'orders':'tons';
@@ -4145,14 +4176,16 @@ function tabDM(){
       tip:`<b>${p.k}</b><br>Цена: ${nf(p.price)} ₽/т<br>Себестоимость: ${nf(p.cpt)} ₽/т<br>Маржа на тонну: ${nf(p.price-p.cpt)} ₽<br>Маржинальность: ${pc(1-p.cpt/Math.max(p.price,1))}`})),
       v=>nf(v/1000,0)+'k ₽',it=>setF('pr',it.k));
     const rws=uq(DSales,o=>o.cl),cls=uq(DSales,o=>o.p).sort(periodCompare),clLabels=cls.map(periodLabel);
-    chHeat('#d6',H('#d6',290,0.55),rws,clLabels,rws.map(r=>cls.map(c=>S(DSales.filter(o=>o.cl===r&&String(o.p)===String(c)),o=>o.mar))),bn,
+    const d6Grid=groupedGrid(DSales,o=>o.cl,o=>o.p,o=>o.mar);
+    chHeat('#d6',H('#d6',290,0.55),rws,clLabels,rws.map(r=>{const row=d6Grid.get(r);return cls.map(c=>row?row.get(String(c))||0:0)}),bn,
       (r,c)=>{const k=String(r),ci=clLabels.indexOf(String(c)),p=String(cls[Math.max(0,ci)]);
         const i=F.cl.indexOf(k);i<0?F.cl.push(k):F.cl.splice(i,1);
         const j=F.p.indexOf(p);j<0?F.p.push(p):F.p.splice(j,1);render()});
     const d8Rows=chartOrders('d8',D),d8Periods=uq(d8Rows,o=>o.p).sort(periodCompare),d8Labels=d8Periods.map(periodLabel);
     const prDef=grp(d8Rows.filter(o=>o.unm>1e-9),o=>o.prod,v=>({unm:S(v,o=>o.unm),lm:S(v,lmS)})).sort((a,b)=>b.unm-a.unm);
     const hr=prDef.slice(0,7).map(p=>p.k);
-    if(hr.length)chHeat('#d8',H('#d8',290,0.5),hr,d8Labels,hr.map(r=>d8Periods.map(p=>S(d8Rows.filter(o=>o.prod===r&&String(o.p)===String(p)),o=>o.unm))),
+    const d8Grid=groupedGrid(d8Rows,o=>o.prod,o=>o.p,o=>o.unm);
+    if(hr.length)chHeat('#d8',H('#d8',290,0.5),hr,d8Labels,hr.map(r=>{const row=d8Grid.get(r);return d8Periods.map(p=>row?row.get(String(p))||0:0)}),
       v=>nf(v)+' т',r=>setF('pr',r),v=>nf(v/1000,1)+'k');
     else noData('#d8',chartEmptyMsg('d8',d8Rows,'Нет дефицитов для разреза «продукт × период»'));
     const d9Rows=chartOrders('d9',D).filter(o=>o.unm>1e-9);
@@ -4160,7 +4193,9 @@ function tabDM(){
       v=>nf(v)+' т',it=>setF('pr',it.k.split(' ')[1]));
     else noData('#d9',chartEmptyMsg('d9',chartOrders('d9',D),'Дефицитов нет'));
 
-    dtable('#d7',[
+    /* RCA включает анализ мощностей по каждому заказу — отложить его до показа
+       базовых графиков, чтобы график спроса и покрытие стали отзывчивы раньше. */
+    setTimeout(()=>dtable('#d7',[
       {k:'id',t:'# Заказа',num:1,left:1,f:(v,o)=>orderIdCell(o,true)},
       {k:'stage',t:'Статус покрытия',left:1,flt:1,
         title:'Классификация по правилам demand_coverage: 100% не покрыто — отгрузка 0; частично покрыто — есть отгрузка и дефицит; полностью покрыто — дефицита нет. Быстрые фильтры — чипы над таблицей',
@@ -4179,24 +4214,20 @@ function tabDM(){
       {k:'sal',t:'Отгрузка',num:1,f:v=>nf(v,1)},
       {k:'unm',t:'Дефицит',num:1,f:v=>nf(v,1),cls:()=>'neg'},
       {k:'cov',t:'Покрытие',num:1,v:o=>o.dem?o.sal/o.dem:0,f:v=>pc(v),cls:v=>v>.5?'mid':'neg'},
-      {k:'rca_prod',t:'Узкое место (пр-во)',left:1,flt:1,v:o=>{const r=rcaFor(o);
-        if(orderStageOf(o)==='fullUnc')return '';
+      {k:'rca_prod',t:'Узкое место (пр-во)',left:1,flt:1,v:o=>{if(orderStageOf(o)==='fullUnc')return '';const r=rcaFor(o);
         if(!r.hasData)return 'Базовый режим';return r.prodBottleneck?`${r.prodBottleneck.rsName} (${pc(r.prodBottleneck.util)})`:'В норме'},
-       f:(v,o)=>{const r=rcaFor(o);
-        if(orderStageOf(o)==='fullUnc')return `<span class="tag" style="color:var(--scp-text-3);border-color:var(--scp-text-3)"> </span>`;
+       f:(v,o)=>{if(orderStageOf(o)==='fullUnc')return `<span class="tag" style="color:var(--scp-text-3);border-color:var(--scp-text-3)"> </span>`;const r=rcaFor(o);
         if(!r.hasData)return `<span class="tag" style="color:var(--scp-text-3)">—</span>`;
         if(!r.prodBottleneck)return `<span class="tag" style="color:var(--scp-ok);border-color:var(--scp-ok)">✓ В норме</span>`;
         const b=r.prodBottleneck;
         return `<span class="tag-wrap">`
           +`<span class="tag" data-goto-order="${o.id}" data-tree-mode="stages" style="color:var(--scp-err);border-color:var(--scp-err);font-weight:600;cursor:pointer;background:var(--scp-err-bg)" title="Открыть цепочку заказа №${o.id}: этапы цепи в тоннах">🛑 ${esc(b.rsName)}: ${pc(b.util)} ↗</span>`
           +`<span class="tag gear" data-rca-jump="1" data-mode="prod_res" data-ord="${o.id}" data-rs="${esc(b.rs)}" title="Открыть цепочку производственных мощностей заказа №${o.id} с фокусом на лимите">⚙</span></span>`}},
-      {k:'rca_log',t:'Узкое место (логистика/склад)',left:1,flt:1,v:o=>{const r=rcaFor(o);
-        if(orderStageOf(o)==='fullUnc')return '';
+      {k:'rca_log',t:'Узкое место (логистика/склад)',left:1,flt:1,v:o=>{if(orderStageOf(o)==='fullUnc')return '';const r=rcaFor(o);
         if(!r.hasData)return 'Базовый режим';
         if(r.logBottleneck){const b=r.logBottleneck;return b.isBlocked?`⛔ Блок: ${b.rsName}`:`📦 ${b.rsName} (${pc(b.util)})`}
         return (r.logChain&&r.logChain.length)?'В норме':'Лимиты не заданы'},
-       f:(v,o)=>{const r=rcaFor(o);
-        if(orderStageOf(o)==='fullUnc')return `<span class="tag" style="color:var(--scp-text-3);border-color:var(--scp-text-3)"> </span>`;
+       f:(v,o)=>{if(orderStageOf(o)==='fullUnc')return `<span class="tag" style="color:var(--scp-text-3);border-color:var(--scp-text-3)"> </span>`;const r=rcaFor(o);
         if(!r.hasData)return `<span class="tag" style="color:var(--scp-text-3)">—</span>`;
         if(!r.logBottleneck)return (r.logChain&&r.logChain.length)
           ?`<span class="tag" style="color:var(--scp-ok);border-color:var(--scp-ok)">✓ В норме</span>`
@@ -4211,7 +4242,8 @@ function tabDM(){
           +`<span class="tag gear" data-rca-jump="1" data-mode="log_res" data-ord="${o.id}" data-rs="${esc(b.rs)}" title="Открыть цепочку логистических мощностей заказа №${o.id} с фокусом на лимите">⚙</span></span>`}},
       {k:'lostRev',t:'Упущ. выручка',num:1,v:o=>lostRevS(o),f:v=>mln(v),cls:()=>'neg'},
       {k:'lm',t:'Упущ. маржа',num:1,v:o=>lmS(o),f:v=>mln(v),cls:()=>'neg'}
-    ],stageRows,{key:'dm_def',sort:'lm',dir:'desc',h:360,csv:1,name:'deficits'});
+    ],stageRows,{key:'dm_def',sort:'lm',dir:'desc',h:360,csv:1,name:'deficits'}),0);
+    }));
   },0);
 
   const topDef=def[0],hiMar=(DSales.length?DSales:D).slice().sort((a,b)=>b.mpt-a.mpt)[0];
@@ -7038,7 +7070,7 @@ function tabTREE(){
   if(!orders.length)return '<div class="empty">Нет доступных заказов под текущими фильтрами</div>';
   if(!SELECTED_ORDER_ID||!orders.some(o=>o.id===SELECTED_ORDER_ID))SELECTED_ORDER_ID=orders[0].id;
   const curOrd=orders.find(o=>o.id===SELECTED_ORDER_ID)||orders[0];
-  const curOpsAll=DS.ops.filter(r=>r.o===curOrd.id);
+  const curOpsAll=opsForOrder(curOrd.id);
   const effF=(TREE_VIEW_MODE==='waterfall'||TREE_VIEW_MODE==='prod_res'||TREE_VIEW_MODE==='log_res')?'all':TREE_OP_TYPE_FILTER;
   const curOps=(effF==='all')?curOpsAll:curOpsAll.filter(r=>r.type===effF);
   const cMv=curOpsAll.filter(o=>o.type==='movement').length;
