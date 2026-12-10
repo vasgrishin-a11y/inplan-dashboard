@@ -254,6 +254,27 @@ test('урезанная детализация названа явно, а ст
     'по непокрытому спросу = частично покрыто (500×48) + 100% не покрыто (1000×запасная маржа)');
 });
 
+test('индекс операций и разрежённая сетка сохраняют значения на больших наборах', async (t) => {
+  const ctx = await loadCH();
+  t.after(ctx.close);
+  const result = JSON.parse(ctx.ev(`(function(){
+    const orders=Array.from({length:5000},(_,i)=>({id:i}));
+    const ops=Array.from({length:25000},(_,i)=>({o:i%5000,pr:'SKU-'+(i%31),sprod:'SKU-'+(i%31),type:'movement'}));
+    DS={orders,ops};
+    const indexed=opsForOrder(417).length;
+    const sameIndex=orderOpsIndex()===orderOpsIndex();
+    const grid=groupedGrid([
+      {cl:'A',p:0,mar:10},{cl:'A',p:'0',mar:2},{cl:'B',p:1,mar:7}
+    ],o=>o.cl,o=>o.p,o=>o.mar);
+    return JSON.stringify({indexed,sameIndex,a0:grid.get('A').get('0'),b1:grid.get('B').get('1'),missing:grid.get('A').get('1')||0});
+  })()`));
+  assert.equal(result.indexed,5, 'заказный индекс возвращает все его строки');
+  assert.equal(result.sameIndex,true, 'индекс переиспользуется для одного снимка данных');
+  assert.equal(result.a0,12, 'периоды с числовым и строковым ключом совпадают как в исходной матрице');
+  assert.equal(result.b1,7);
+  assert.equal(result.missing,0);
+});
+
 test('Service Level считается в том же охвате, что и цепочка', async (t) => {
   const ctx = await loadCH();
   t.after(ctx.close);
