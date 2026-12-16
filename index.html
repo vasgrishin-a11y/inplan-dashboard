@@ -1037,6 +1037,10 @@ function groupedGrid(rows,rowKey,colKey,value){
    чуть ниже BN_UTIL, чтобы пограничные ресурсы (85–90%) были видны в полосе
    цепочки, но не претендовали на статус критических. */
 const BN_UTIL=0.90, CRIT_UTIL=0.999, CHAIN_UTIL_MIN=0.85;
+/* Пороги треугольника предупреждения на карточках объектов цепочки
+   (согласовано с владельцем 2026-12-15): 95–98.99% — жёлтый,
+   99% и выше (включая перегрузку и блокировку) — красный. */
+const CAP_WARN_UTIL=0.95, CAP_CRIT_UTIL=0.99;
 
 /* ═══════════════ 3.5. МЕТОДЫ РАСЧЁТА УПУЩЕННОЙ МАРЖИ ═══════════════
    Единая точка оценки дефицита: все KPI, таблицы и графики считают «упущ.
@@ -6377,6 +6381,17 @@ function chainCapacityInfos(rows,ord){
   const unique=new Map();candidates.sort((a,b)=>(b.isBlocked-a.isBlocked)||(b.util-a.util)).forEach(c=>{const key=JSON.stringify([c.rs,c.isLogistics]);if(!unique.has(key))unique.set(key,c)});return [...unique.values()];
 }
 function chainCapacityInfo(rows,ord){return chainCapacityInfos(rows,ord)[0]||null}
+/* Треугольник предупреждения на карточке объекта: худший ресурс объекта
+   (capacities отсортированы — блокировки и максимум загрузки первыми).
+   Блокировка — сразу красный; иначе пороги CAP_WARN_UTIL / CAP_CRIT_UTIL. */
+function chainCapAlert(cap){
+  if(!cap)return null;
+  if(cap.isBlocked)return {level:'crit',util:cap.util,cap};
+  const util=Number.isFinite(cap.util)?cap.util:0;
+  if(util>=CAP_CRIT_UTIL)return {level:'crit',util,cap};
+  if(util>=CAP_WARN_UTIL)return {level:'warn',util,cap};
+  return null;
+}
 function treeGraphModel(ops,ord,mode=TREE_VIEW_MODE){
   const active=treeActiveOps(ops),isCost=TREE_METRIC_MODE==='cost';
   let model;
@@ -6952,22 +6967,22 @@ function makeOrderGraph(ops,ord,mode){
   if(bom){
     const connected=new Set(m.edges.flatMap(e=>[e.from,e.to]));
     const visible=m.edges.length?m.nodes.filter(n=>connected.has(n.key)||n.group||n.pr!==ord.prod||n.type!=='movement'||n.to!==ord.loc):m.nodes;
-    const nodes=visible.map(n=>({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,stage:n.group?'other':stageOf(n),capacity:chainCapacityInfo(n.rows,ord),role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
+    const nodes=visible.map(n=>{const cap=chainCapacityInfo(n.rows,ord);return({...n,title:n.group?['Состав', [...new Set(n.rows.map(r=>InplanChain.LABELS[r.type]||r.type).filter(Boolean))].join(' / '), [...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')].filter(Boolean).join(' · '):n.title,structuralGroup:n.group,group:false,stage:n.group?'other':stageOf(n),capacity:cap,capAlert:chainCapAlert(cap),role:n.group?'Состав операций':(InplanChain.LABELS[n.type]||n.type||'Операция'),
       shortTitle:n.group?('Состав · '+[...new Set(n.rows.map(r=>r.pr).filter(Boolean))].slice(0,2).join(', ')):(n.pr||n.title),search:[n.oid,n.pr,n.fr,n.to,n.pl,n.vd].join(' '),metric:n.group?'Затраты включают потомков':n.v?nf(n.v,2)+' т · объём шага':'Без объёма',
       details:[n.group?'Структурный узел по ID, не отдельная поставка; вложенные затраты повторно не складываются.':`Объём шага: ${nf(n.v,2)} т`,
-        `Затраты: ${nf(n.cost,2)} ₽`,n.rc?`Потребление ресурсов: ${nf(n.rc,2)} (ед. источника)`:'',n.oid?'ID операции: '+n.oid:'',`Исходных строк: ${n.rows.length}`].filter(Boolean)}));
+        `Затраты: ${nf(n.cost,2)} ₽`,n.rc?`Потребление ресурсов: ${nf(n.rc,2)} (ед. источника)`:'',n.oid?'ID операции: '+n.oid:'',`Исходных строк: ${n.rows.length}`].filter(Boolean)})});
     const byKey=new Map(nodes.map(n=>[n.key,n]));
     return {bom:true,nodes,edges:m.edges.map((e,i)=>({key:'BOM_EDGE:'+i,from:e.to,to:e.from,sourceKey:e.from,
       label:'Вложенный состав',details:['Вложенность по ID, не физическая перевозка.','Нажмите, чтобы показать исходные строки вложенной операции.'],rows:byKey.get(e.from)?.rows||[]}))};
   }
   const nodes=m.nodes.map(n=>{
-    if(n.key.startsWith('ORDER:'))return {...n,costMetric:nf(ord.cost,2)+' ₽',capacity:null,capacities:[]};
+    if(n.key.startsWith('ORDER:'))return {...n,costMetric:nf(ord.cost,2)+' ₽',capacity:null,capacities:[],capAlert:null};
     const types=[...new Set(n.local.map(s=>InplanChain.LABELS[s.type]||s.type))];if(ord.loc&&n.loc===ord.loc)types.push('Локация спроса');const role=types.join(' · ')||'Транзит / приёмка';
     const localTypes=n.local,primary=localTypes.find(s=>s.type==='production'&&ord.prod&&s.pr===ord.prod)||localTypes.find(s=>s.type==='production')||localTypes.find(s=>s.type==='procurement')||localTypes.find(s=>s.type==='stock');
     const capacities=chainCapacityInfos(n.rows,ord),metrics=new Map(),priority={production:3,procurement:2,stock:1};
     for(const step of n.local){if(!step.v)continue;const key=step.pr||'Материал не указан',rank=priority[step.type]||0,old=metrics.get(key);if(!old||rank>old.rank)metrics.set(key,{rank,v:step.v,count:1});else if(rank===old.rank){old.v+=step.v;old.count++}}
     const materialMetrics=[...metrics].sort((a,b)=>Number(b[0]===ord.prod)-Number(a[0]===ord.prod)).slice(0,2).map(([pr,item])=>pr+': '+nf(item.v,2)+' т'+(item.count>1?' · оборот операций':''));
-    return {...n,shortTitle:[...new Set(n.local.map(s=>s.pr).filter(Boolean))].sort((a,b)=>Number(b===ord.prod)-Number(a===ord.prod)).join(' · ')||'Транзит / приёмка',role,classicLevel:n.classicLevel,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:capacities[0]||null,capacities,search:n.local.map(s=>s.pr).join(' '),metric:materialMetrics.length?materialMetrics.join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
+    return {...n,shortTitle:[...new Set(n.local.map(s=>s.pr).filter(Boolean))].sort((a,b)=>Number(b===ord.prod)-Number(a===ord.prod)).join(' · ')||'Транзит / приёмка',role,classicLevel:n.classicLevel,stage:primary?stageOf(primary):(ord.loc&&n.loc===ord.loc?'client':'other'),capacity:capacities[0]||null,capacities,capAlert:chainCapAlert(capacities[0]||null),search:n.local.map(s=>s.pr).join(' '),metric:materialMetrics.length?materialMetrics.join(' · '):(n.local.length?'Без объёма':'Транзит / приёмка'),
       details:[`Локальные затраты без перевозок: ${nf(n.cost,2)} ₽`,...n.local.map(s=>`${InplanChain.LABELS[s.type]||s.type} · ${s.pr||'Материал не указан'} · ${nf(s.v,2)} т · ${nf(s.cost,2)} ₽${s.rc?' · ресурсы '+nf(s.rc,2):''}`),`Исходных строк: ${n.rows.length}`]};
   });
   const byKey=new Map(m.nodes.map(n=>[n.key,n]));

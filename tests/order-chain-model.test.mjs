@@ -193,3 +193,32 @@ test('терминальный транзит сворачивается, но �
  const direct=C.businessNetwork([prod,move('Factory','Demand',{oid:'D',pr:'F',v:100})],ord);
  assert.ok(direct.edges.some(e=>e.orderDestination&&!e.inferred&&e.v===100));
 });
+
+// Заказ №576: склад со складским остатком на пути ГП → клиент. Ранее
+// терминальный транзит сворачивался только при пустых локальных операциях,
+// поэтому плечо W_KA→C011 терялось, а вместо него рисовалась
+// предположительная связь «производство → заказ».
+ test('складская отгрузка последней милью привязывается к заказу, а не к производству',()=>{
+ const prod={o:576,p:0,type:'production',oid:'P',pl:'UR',pr:'FSF',v:3385,cost:1};
+ const ord={id:576,prod:'FSF',loc:'C011',sal:3385,cost:118899922.89,cl:'DIST-FSF'};
+ const ops=[prod,
+   move('UR','W_KA',{o:576,oid:'M',pr:'FSF',v:3385,tm:'RAIL'}),
+   {...move('',''),o:576,oid:'S',type:'stock',pl:'W_KA',pr:'FSF',v:34.85,cost:1},
+   move('W_KA','C011',{o:576,oid:'A',pr:'FSF',v:3385,tm:'TRUCK'})];
+ const m=C.businessNetwork(ops,ord);
+ const warehouse=m.nodes.find(n=>n.loc==='W_KA');
+ assert.ok(warehouse,'склад остаётся видимым');
+ assert.equal(warehouse.classicLevel,0,'склад — эшелон «Заказ и склад», а не «Полуфабрикаты»');
+ assert.ok(!m.nodes.some(n=>n.loc==='C011'),'терминальный транзит к локации спроса свёрнут');
+ const shipped=m.edges.find(e=>e.orderDestination);
+ assert.ok(shipped,'последняя отгрузка привязана к карточке заказа');
+ assert.equal(shipped.from,warehouse.key);
+ assert.equal(shipped.to,'ORDER:576');
+ assert.equal(shipped.inferred,false);
+ assert.equal(shipped.v,3385);
+ const rootLinks=m.edges.filter(e=>e.to==='ORDER:576');
+ assert.equal(rootLinks.length,1,'ровно одна связь к заказу');
+ assert.ok(!rootLinks.some(e=>e.inferred&&e.from.startsWith('SITE:')),'производство не выдаёт отгрузку: связь склад→заказ реальная');
+ const factory=m.nodes.find(n=>n.loc==='UR');
+ assert.equal(factory.classicLevel,1);
+});
