@@ -431,6 +431,99 @@ test('бизнес-цепочка: клиент, реальные и предп�
  assert.match(a.d.querySelector('.order-cost-strip').textContent,/0,6 млн/);assert.equal(a.errors.length,0,a.errors.join('\n'));
 });
 
+// Заказ №576 (обращение пользователя): последняя отгрузка W_KA → C011
+// (TRUCK, 3 385 т) должна привязываться к карточке заказа реальной связью,
+// а не заменяться предположительной «производство → заказ». Склад со
+// складским остатком остаётся видимым в эшелоне «Заказ и склад».
+test('складская отгрузка №576: склад→заказ реальная связь, без выдуманной отгрузки с производства',async t=>{
+ const a=await app(t);
+ const ops=[
+  {o:576,p:0,t:'pd',oid:'B.2.B.2.A',pl:'UR',rs:'UR_FSF',pr:'FSF',v:2807.55,r:10},
+  {o:576,p:0,t:'pd',oid:'B.2.B.1.B',pl:'UR',rs:'UR_FSF',pr:'FSF',v:542.6,r:10},
+  {o:576,p:0,t:'pd',oid:'B.1.C',pl:'UR',rs:'UR_FSF',pr:'FSF',v:34.85,r:10},
+  {o:576,p:0,t:'mv',oid:'B.2.A',fr:'UR',to:'W_KA',tm:'RAIL',pr:'FSF',v:3350.15,r:2},
+  {o:576,p:0,t:'mv',oid:'B.1.B',fr:'UR',to:'W_KA',tm:'RAIL',pr:'FSF',v:34.85,r:2},
+  {o:576,p:0,t:'st',oid:'B.1.A',pl:'W_KA',pr:'FSF',v:34.85,r:5},
+  {o:576,p:0,t:'mv',oid:'A',fr:'W_KA',to:'C011',tm:'TRUCK',pr:'FSF',v:3385,r:2},
+  {o:576,p:0,t:'pc',oid:'B.2.B.2.A.1.E',pl:'S_UR_WOOD',vd:'S_UR_WOOD',pr:'WOOD',v:4386,r:20},
+  {o:576,p:0,t:'mv',oid:'B.2.B.2.A.1.D',fr:'S_UR_WOOD',to:'UR',tm:'TRUCK',pr:'WOOD',v:4386,r:2}];
+ const cost=ops.reduce((s,r)=>s+Math.abs(r.r)*r.v,0);
+ const order={id:576,p:0,d:'',prod:'FSF',loc:'C011',cl:'DIST-FSF',dem:3385,sal:3385,unm:0,cost,rev:cost*2,mar:cost,price:2,cpt:1,mpt:1,pr:1};
+ a.ev(`clearF();DS=build(${JSON.stringify({name:'Регрессия 576',orders:[order],ops})});SELECTED_ORDER_ID=576;`);
+ await a.go('tree');
+ const m=a.json(`makeOrderGraph(DS.ops,DS.orders[0],'stages')`);
+ const warehouse=m.nodes.find(n=>n.loc==='W_KA');
+ assert.ok(warehouse,'склад виден в схеме');
+ assert.equal(warehouse.classicLevel,0,'склад в эшелоне «Заказ и склад», а не «Полуфабрикаты»');
+ assert.ok(!m.nodes.some(n=>n.loc==='C011'),'терминальный транзит к локации спроса свёрнут');
+ const toOrder=m.edges.filter(e=>e.to.startsWith('ORDER:'));
+ assert.equal(toOrder.length,1,'ровно одна связь к заказу');
+ assert.equal(toOrder[0].inferred,false,'последняя миля — наблюдаемое плечо, а не гипотеза');
+ assert.equal(toOrder[0].orderDestination,true);
+ assert.equal(toOrder[0].from,warehouse.key,'привязана отгрузка склада, а не производства');
+ assert.equal(toOrder[0].v,3385);
+ assert.equal(m.edges.filter(e=>e.inferred).length,0,'производство не получает выдуманную отгрузку');
+ const host=a.d.getElementById('chainInteractiveGraph');
+ assert.equal(host.querySelectorAll('[data-gv-node]').length,m.nodes.length);
+ assert.equal(host.querySelectorAll('[data-gv-edge]').length,m.edges.length);
+ assert.equal(host.querySelectorAll('.gv-edge-inferred').length,0);
+ assert.ok([...host.querySelectorAll('[data-gv-node]')].some(n=>n.textContent.includes('W_KA')));
+ assert.match(host.textContent,/Заказ/);
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
+// Треугольник предупреждения загрузки мощностей на карточках объектов:
+// 95–98.99% — жёлтый, 99%+ и блокировка — красный; клик ведёт в блок
+// «Мощности цехов» (prod_res) или «Мощности складов» (log_res) с фокусом
+// на ресурсе. Плашка с % остаётся рядом (согласование 2026-12-15).
+test('карточки: треугольник загрузки мощностей 95/99% и переход в блок мощностей',async t=>{
+ const a=await app(t);
+ const ops=[
+  {o:4073,p:0,t:'pd',oid:'P96',pl:'PlantA',rs:'RS_96',pr:'LI_DF',v:10,r:10},
+  {o:4073,p:0,t:'pd',oid:'P99',pl:'PlantB',rs:'RS_99',pr:'LI_DF',v:10,r:10},
+  {o:4073,p:0,t:'pd',oid:'P93',pl:'PlantC',rs:'RS_93',pr:'LI_DF',v:10,r:10},
+  {o:4073,p:0,t:'st',oid:'S97',pl:'WH1',pr:'LI_DF',v:10,r:10}];
+ const capacity=[
+  {rs:'RS_96',rsName:'Линия 96',pl:'PlantA',p:0,cat:'production',util:0.96,avail:100,load:96,free:4},
+  {rs:'RS_99',rsName:'Линия 99',pl:'PlantB',p:0,cat:'production',util:0.995,avail:100,load:99.5,free:0.5},
+  {rs:'RS_93',rsName:'Линия 93',pl:'PlantC',p:0,cat:'production',util:0.93,avail:100,load:93,free:7},
+  {rs:'WH1',rsName:'Склад WH1',pl:'WH1',p:0,cat:'warehouse',util:0.97,avail:100,load:97,free:3}];
+ const cost=ops.reduce((s,r)=>s+Math.abs(r.r)*r.v,0);
+ const order={id:4073,p:0,d:'',prod:'LI_DF',loc:'LI_FS_66413',cl:'Тестовый клиент',dem:40,sal:40,unm:0,cost,rev:cost*2,mar:cost,price:2,cpt:1,mpt:1,pr:1};
+ a.ev(`clearF();DS=build(${JSON.stringify({name:'Регрессия мощностей',orders:[order],ops,capacity})});SELECTED_ORDER_ID=4073;`);
+ await a.go('tree');
+ const m=a.json(`makeOrderGraph(DS.ops,DS.orders[0],'stages')`);
+ const at=loc=>m.nodes.find(n=>n.loc===loc);
+ assert.equal(at('PlantA').capAlert.level,'warn');
+ assert.ok(Math.abs(at('PlantA').capAlert.util-0.96)<1e-9);
+ assert.equal(at('PlantB').capAlert.level,'crit');
+ assert.equal(at('PlantC').capAlert,null,'93% — ниже порога 95%, треугольника нет');
+ assert.equal(at('PlantC').capacity.rs,'RS_93','плашка % при этом остаётся');
+ assert.equal(at('WH1').capAlert.level,'warn');
+ assert.equal(at('WH1').capAlert.cap.isLogistics,true);
+ assert.equal(m.nodes.find(n=>n.key.startsWith('ORDER:')).capAlert,null);
+ const host=a.d.getElementById('chainInteractiveGraph');
+ assert.equal(host.querySelectorAll('.gv-cap-alert-warn').length,2,'жёлтые: PlantA и WH1');
+ assert.equal(host.querySelectorAll('.gv-cap-alert-crit').length,1,'красный: PlantB');
+ const nodeOf=loc=>[...host.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes(loc));
+ assert.ok(nodeOf('PlantA').querySelector('.gv-cap-badge'),'плашка % рядом с треугольником');
+ assert.equal(nodeOf('PlantC').querySelector('[data-gv-alert]'),null);
+ // Клик по жёлтому треугольнику производства → блок «Мощности цехов».
+ nodeOf('PlantA').querySelector('[data-gv-alert]').dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));
+ await a.tick();
+ assert.equal(a.ev('TREE_VIEW_MODE'),'prod_res');
+ assert.equal(a.ev('TREE_FOCUSED_KEY'),'RS_96');
+ // Возврат в эшелоны и клик по складскому треугольнику → «Мощности складов».
+ a.ev(`TREE_VIEW_MODE='stages';TREE_FOCUSED_KEY=null;render()`);await a.tick();
+ const host2=a.d.getElementById('chainInteractiveGraph');
+ const wh=[...host2.querySelectorAll('[data-gv-node]')].find(n=>n.textContent.includes('WH1'));
+ wh.querySelector('[data-gv-alert]').dispatchEvent(new a.w.MouseEvent('click',{bubbles:true}));
+ await a.tick();
+ assert.equal(a.ev('TREE_VIEW_MODE'),'log_res');
+ assert.equal(a.ev('TREE_FOCUSED_KEY'),'WH1');
+ assert.equal(a.errors.length,0,a.errors.join('\n'));
+});
+
 test('дорожки: те же объекты и реальные и предположительные связи, переход к строкам',async t=>{
  const a=await app(t);await a.go('tree');const net=a.json(`makeOrderGraph(DS.ops,DS.orders[0],'stages')`);await a.click('vmSwim');
  const host=a.d.getElementById('chainInteractiveGraph');assert.equal(host.querySelectorAll('[data-gv-node]').length,net.nodes.length);assert.equal(host.querySelectorAll('[data-gv-edge]').length,net.edges.length);

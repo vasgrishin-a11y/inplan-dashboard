@@ -43,6 +43,12 @@
 [data-theme="dark"] .gv-classic .gv-stage-client .gv-node-accent,[data-theme="dark"] .gv-classic .gv-stage-transport .gv-node-accent{fill:#88a7ff}
 .gv-classic .gv-edge-inferred .gv-link{stroke:#d27d3a;stroke-width:1.8;stroke-dasharray:6 4}
 .gv-classic .gv-cap-badge{cursor:pointer}.gv-classic .gv-cap-badge:focus{outline:2px solid var(--scp-accent)}
+/* Треугольник предупреждения загрузки мощностей на карточке объекта:
+   95–98.99% — жёлтый, 99%+ и блокировка — красный (CAP_WARN_UTIL / CAP_CRIT_UTIL).
+   Цвета берутся из общих переменных — в тёмной теме перекрашиваются сами. */
+.gv-cap-alert{cursor:pointer}.gv-cap-alert:focus{outline:2px solid var(--scp-accent)}.gv-cap-alert:hover path{filter:brightness(1.12)}
+.gv-cap-alert-warn path{fill:var(--scp-warn);stroke:rgba(0,0,0,.4);stroke-width:.6}
+.gv-cap-alert-crit path{fill:var(--scp-err);stroke:rgba(0,0,0,.4);stroke-width:.6}
 .gv-classic .gv-mismatch text{fill:#d47a00;font-size:15px;font-weight:700}
 .order-cost-strip{display:flex;gap:22px;align-items:center;padding:14px 16px;margin:14px 0;border:1px solid var(--scp-line-2);border-radius:10px;background:var(--scp-surface-2)}
 .cost-strip-total{display:flex;flex-direction:column;min-width:170px;gap:4px}.cost-strip-total span,.cost-strip-stages span{color:var(--scp-text-3);font-size:12px}.cost-strip-total strong{font-size:20px}.cost-strip-stages{display:flex;flex:1;gap:16px;flex-wrap:wrap}.cost-strip-stages div{display:flex;flex:1;min-width:125px;flex-direction:column;gap:4px;border-left:3px solid var(--scp-accent);padding-left:10px}.cost-strip-stages b{font-size:15px}.cost-strip-stages small{color:var(--scp-text-3)}.cost-strip-total .cost-warning{color:#d47a00;font-size:15px;cursor:help}

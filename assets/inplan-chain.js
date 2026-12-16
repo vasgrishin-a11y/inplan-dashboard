@@ -287,14 +287,18 @@
       if(safe(demand.key)){
         const q=[demand.key];hidden.add(demand.key);
         for(let i=0;i<q.length;i++)for(const e of incoming.get(q[i])||[]){const n=byKey.get(e.from);if(n&&!n.local.length&&!hidden.has(n.key)&&safe(n.key)){hidden.add(n.key);q.push(n.key)}}
-        // Only an observed direct leg is mapped onto the order card. Other
-        // collapsed paths get a separately labelled inferred relationship.
-        edges=edges.filter(e=>!hidden.has(e.from)).flatMap(e=>hidden.has(e.to)?(e.to===demand.key&&finishedSites.has(e.from)?[{...e,to:orderKey,orderDestination:true}]:[]):[e]);
+        // Any observed direct leg to the demand location is mapped onto the
+        // order card — including the last shipment from a warehouse (stock)
+        // to the client. Restricting this to finished-production sites lost
+        // the warehouse→client leg (e.g. W_KA→C011) and replaced it with an
+        // inferred production→order link. Other collapsed paths get a
+        // separately labelled inferred relationship.
+        edges=edges.filter(e=>!hidden.has(e.from)).flatMap(e=>hidden.has(e.to)?(e.to===demand.key?[{...e,to:orderKey,orderDestination:true}]:[]):[e]);
         nodes=nodes.filter(n=>!hidden.has(n.key));
       }
     }
     const root={key:orderKey,title:order.prod||'Заказ',loc:'',role:'Заказ',stage:'client',classicLevel:0,rows:[],local:[],v:n(order.sal),cost:n(order.cost),metric:n(order.sal).toLocaleString('ru-RU',{maximumFractionDigits:2})+' т',details:['Клиент: '+(order.cl||'не указан'),'Отгрузка: '+n(order.sal)+' т','Себестоимость заказа: '+n(order.cost)+' ₽']};
-    const stage=site=>site.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod)?1:site.local.some(s=>s.type==='production')?2:site.local.some(s=>s.type==='procurement')?3:site.loc===order.loc?1:2;
+    const stage=site=>site.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod)?1:site.local.some(s=>s.type==='production')?2:site.local.some(s=>s.type==='procurement')?3:site.local.some(s=>s.type==='stock')?0:site.loc===order.loc?1:2;
     nodes.forEach(site=>{site.classicLevel=stage(site)});
     const all=[root,...nodes],parent=new Map(all.map(x=>[x.key,x.key]));
     const find=k=>{let v=k;while(parent.get(v)!==v)v=parent.get(v);while(parent.get(k)!==k){const p=parent.get(k);parent.set(k,v);k=p}return v};
@@ -304,7 +308,11 @@
     const visibleDemand=nodes.find(x=>x.loc&&order.loc&&x.loc===order.loc);
     const finished=nodes.filter(x=>x.local.some(s=>s.type==='production'&&order.prod&&s.pr===order.prod));
     const directToOrder=new Set(edges.filter(e=>e.to===root.key&&!e.inferred).map(e=>e.from));
-    if(finished.length){for(const site of finished){if(directToOrder.has(site.key))continue;add(site,root,'выпуск продукта заказа; распределение отгрузки не подтверждено');const edge=edges[edges.length-1];edge.v=sum(site.local.filter(s=>s.type==='production'&&s.pr===order.prod),s=>s.v);edge.details.push('Выпуск продукта: '+edge.v+' т. Это не доказательство отгрузки с завода.')}}
+    // A finished site whose output already reaches the order through a real
+    // chain (e.g. production → warehouse → client) must not get a second,
+    // misleading "production ships to order" link.
+    const reachesOrder=from=>{const seen=new Set([from]),q=[from];while(q.length){const k=q.shift();if(k===root.key)return true;for(const e of edges)if(!e.inferred&&e.from===k&&!seen.has(e.to)){seen.add(e.to);q.push(e.to)}}return false};
+    if(finished.length){for(const site of finished){if(directToOrder.has(site.key)||reachesOrder(site.key))continue;add(site,root,'выпуск продукта заказа; распределение отгрузки не подтверждено');const edge=edges[edges.length-1];edge.v=sum(site.local.filter(s=>s.type==='production'&&s.pr===order.prod),s=>s.v);edge.details.push('Выпуск продукта: '+edge.v+' т. Это не доказательство отгрузки с завода.')}}
     else if(visibleDemand)add(visibleDemand,root,'локация спроса и заказ');
     const candidates=finished.length?finished:nodes.filter(x=>x.local.some(s=>s.type==='procurement'&&order.prod&&s.pr===order.prod));
     const steps=candidates.flatMap(x=>x.local.filter(s=>s.pr===order.prod&&(s.type==='production'||s.type==='procurement')));
